@@ -1,0 +1,12 @@
+--type dmg
+--name ${app.name}
+--app-version ${app.version}
+--vendor ChatFlow
+--description "${project.description}"
+--dest "${project.build.directory}"
+--main-jar ${project.build.finalName}.jar
+--main-class ${main-class}
+--input "${project.build.directory}/dependency"
+--runtime-image "${project.build.directory}/jvm-image"
+--temp "${project.build.directory}/installer-work"
+--mac-package-identifier com.chaflow.desktop

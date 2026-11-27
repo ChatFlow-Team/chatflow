@@ -69,6 +69,18 @@ The client defaults to `127.0.0.1:5050`. To use another server host/port:
 mvn javafx:run -Djavafx.args="-Dchaflow.host=192.168.1.10 -Dchaflow.port=5050"
 ```
 
+## 4. Build a native desktop installer
+
+Build on the target operating system; jpackage does not cross-compile installers.
+Run `mvn clean install` from the project root:
+
+- Windows creates `target/ChaFlow-1.0.0.exe` and requires WiX Toolset.
+- Linux creates a `.deb` package and requires `dpkg-deb`.
+- macOS creates a `.dmg` package.
+
+The installer bundles a Java runtime and JavaFX modules for the build platform.
+The desktop client still connects to a separately running ChaFlow socket server.
+
 ### Regenerate the WebView stylesheet
 
 After editing the HTML, JavaScript or Tailwind source, run these commands from the project root:
@@ -99,7 +111,7 @@ to review the compact layout. Docker Compose runs PostgreSQL and the TCP server.
 Start the JavaFX client on the host with the Maven JavaFX goal above. The
 shaded `target/chaflow-server.jar` is the TCP server entry point.
 
-## 4. Demo accounts
+## 5. Demo accounts
 
 All demo accounts use the password `ChatFlow123!`.
 
@@ -110,7 +122,7 @@ All demo accounts use the password `ChatFlow123!`.
 | Amina Demo | +212600000003 | amina_demo |
 | Omar Demo | +212600000004 | omar_demo |
 
-## 5. How to use the new features
+## 6. How to use the new features
 
 1. Sign in with two different demo accounts (run two client instances to test both sides).
 2. In **Find by username or phone number**, search for a registered user.
@@ -119,7 +131,7 @@ All demo accounts use the password `ChatFlow123!`.
 5. Accepted users appear under **Friends**. Removing a friend does not delete the direct conversation or its message history.
 6. Send messages. The other client refreshes messages and conversation previews approximately every three seconds.
 
-## 6. Database and environment configuration
+## 7. Database and environment configuration
 
 Docker Compose development defaults:
 
@@ -133,7 +145,7 @@ Override `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_HOST_POR
 
 The PostgreSQL data is persisted in the named Docker volume `chaflow-postgres-data`.
 
-## 7. Stop services safely
+## 8. Stop services safely
 
 ```bash
 docker compose down
