@@ -48,10 +48,18 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          choco install wixtoolset --version 3.14.1 -y --no-progress
-          $wix = Get-ChildItem "C:\Program Files (x86)" -Directory -Filter "WiX Toolset v3*" | Select-Object -First 1
-          if (-not $wix) { throw "WiX Toolset 3 was not found after installation." }
+          # Use the WiX 3 that the runner image already ships; install only if missing.
+          $find = { Get-ChildItem "C:\Program Files (x86)" -Directory -Filter "WiX Toolset v3*" -ErrorAction SilentlyContinue | Select-Object -First 1 }
+          $wix = & $find
+          if (-not $wix) {
+            choco install wixtoolset -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "choco could not install WiX Toolset 3." }
+            $wix = & $find
+          }
+          if (-not $wix -or -not (Test-Path "$($wix.FullName)\bin\candle.exe")) { throw "WiX Toolset 3 (candle.exe) was not found." }
+          Write-Host "Using $($wix.FullName)"
           "$($wix.FullName)\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          exit 0
 
       - name: Install packaging tools (Linux)
         if: runner.os == 'Linux'
