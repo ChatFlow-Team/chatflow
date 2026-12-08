@@ -1,17 +1,27 @@
 package com.chaflow.server.storage;
 
 import javax.sql.DataSource;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.*;
 import java.nio.file.*;
 import java.security.MessageDigest;
 import java.sql.*;
 import java.util.*;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 
 /**
- * Rails Active Storage-inspired disk service: PostgreSQL stores blob/attachment
- * metadata while the original bytes live under storage/<key-prefix>/<key>.
+ * Stores attachment bytes on disk and their metadata in PostgreSQL.
+ * The client-provided filename is metadata only; the physical path always uses
+ * a server-generated key.
  */
 public final class StorageService {
     public static final long MAX_FILE_SIZE = 12L * 1024 * 1024;
+    private static final Set<String> ALLOWED_EXTENSIONS = Set.of(
+            "png", "jpg", "jpeg", "gif", "webp", "pdf", "doc", "docx", "txt"
+    );
+
     private final DataSource dataSource;
     private final Path root;
 
@@ -31,11 +41,19 @@ public final class StorageService {
             throw new IllegalArgumentException("Invalid filename.");
         if (bytes == null || bytes.length == 0 || bytes.length > MAX_FILE_SIZE)
             throw new IllegalArgumentException("Files must be between 1 byte and 12 MB.");
-        String mime = contentType == null ? "application/octet-stream" : contentType.toLowerCase(Locale.ROOT);
-        if (mime.isBlank() || mime.length() > 255 || mime.indexOf('\r') >= 0 || mime.indexOf('\n') >= 0)
-            throw new IllegalArgumentException("Invalid file content type.");
+
         String safeName = Paths.get(filename.replace('\\', '/')).getFileName().toString();
         if (safeName.isBlank() || safeName.contains("..")) throw new IllegalArgumentException("Invalid filename.");
+        String extension = extensionOf(safeName);
+        if (!ALLOWED_EXTENSIONS.contains(extension))
+            throw new IllegalArgumentException("Unsupported file type. Allowed: images, PDF, DOC, DOCX and TXT.");
+
+        String detectedMime = detectMime(extension, bytes);
+        String suppliedMime = contentType == null ? "" : contentType.toLowerCase(Locale.ROOT).trim();
+        if (!suppliedMime.isEmpty() && !suppliedMime.equals("application/octet-stream")
+                && !mimeCompatible(extension, suppliedMime, detectedMime)) {
+            throw new IllegalArgumentException("The file content does not match its declared type.");
+        }
 
         String key = UUID.randomUUID().toString().replace("-", "");
         Path target = pathFor(key);
@@ -51,13 +69,13 @@ public final class StorageService {
                     INSERT INTO chatflow.active_storage_blobs(key,filename,content_type,byte_size,checksum)
                     VALUES(?,?,?,?,?) RETURNING id
                     """)) {
-                    p.setString(1,key); p.setString(2,safeName); p.setString(3,mime);
+                    p.setString(1,key); p.setString(2,safeName); p.setString(3,detectedMime);
                     p.setLong(4,bytes.length); p.setString(5,sha256(bytes));
                     try (ResultSet r=p.executeQuery()) { r.next(); blobId=r.getLong(1); }
                 }
                 long messageId;
                 String sentAt;
-                String messageType = mime.startsWith("image/") ? "IMAGE" : "FICHIER";
+                String messageType = detectedMime.startsWith("image/") ? "IMAGE" : "FICHIER";
                 try (PreparedStatement p = c.prepareStatement("""
                     INSERT INTO chatflow.message(id_conversation,id_expediteur,contenu,type_message)
                     VALUES(?,?,?,?) RETURNING id_message,envoye_le
@@ -81,7 +99,7 @@ public final class StorageService {
                 Map<String,Object> out = new LinkedHashMap<>();
                 out.put("id",messageId); out.put("senderId",userId); out.put("content",safeName);
                 out.put("sentAt",sentAt); out.put("type",messageType); out.put("attachment",Map.of(
-                        "id",blobId,"filename",safeName,"contentType",mime,"byteSize",bytes.length));
+                        "id",blobId,"filename",safeName,"contentType",detectedMime,"byteSize",bytes.length));
                 return out;
             } catch (Exception e) { c.rollback(); throw e; }
         } finally {
@@ -90,9 +108,10 @@ public final class StorageService {
     }
 
     public Map<String,Object> download(long userId, long blobId) throws Exception {
-        String key, filename, mime;
+        String key, filename, mime, checksum;
+        long expectedSize;
         try (Connection c=dataSource.getConnection(); PreparedStatement p=c.prepareStatement("""
-            SELECT b.key,b.filename,b.content_type
+            SELECT b.key,b.filename,b.content_type,b.byte_size,b.checksum
             FROM chatflow.active_storage_blobs b
             JOIN chatflow.active_storage_attachments a ON a.blob_id=b.id
             JOIN chatflow.message m ON m.id_message=a.record_id
@@ -104,10 +123,99 @@ public final class StorageService {
             try(ResultSet r=p.executeQuery()) {
                 if(!r.next()) throw new IllegalArgumentException("File not found or access denied.");
                 key=r.getString(1); filename=r.getString(2); mime=r.getString(3);
+                expectedSize=r.getLong(4); checksum=r.getString(5);
             }
         }
-        byte[] data=Files.readAllBytes(pathFor(key));
-        return Map.of("id",blobId,"filename",filename,"contentType",mime,"data",Base64.getEncoder().encodeToString(data));
+        Path stored = pathFor(key);
+        byte[] data = Files.readAllBytes(stored);
+        if (data.length != expectedSize || !MessageDigest.isEqual(
+                checksum.getBytes(java.nio.charset.StandardCharsets.US_ASCII),
+                sha256(data).getBytes(java.nio.charset.StandardCharsets.US_ASCII))) {
+            throw new IOException("Stored file integrity check failed.");
+        }
+        return Map.of("id",blobId,"filename",filename,"contentType",mime,
+                "data",Base64.getEncoder().encodeToString(data));
+    }
+
+    private static String extensionOf(String filename) {
+        int dot = filename.lastIndexOf('.');
+        if (dot <= 0 || dot == filename.length() - 1) return "";
+        return filename.substring(dot + 1).toLowerCase(Locale.ROOT);
+    }
+
+    private static String detectMime(String ext, byte[] b) {
+        boolean valid = switch (ext) {
+            case "png" -> starts(b, 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a);
+            case "jpg", "jpeg" -> starts(b, 0xff, 0xd8, 0xff);
+            case "gif" -> ascii(b, "GIF87a") || ascii(b, "GIF89a");
+            case "webp" -> b.length >= 12 && ascii(b, "RIFF") && asciiAt(b, 8, "WEBP");
+            case "pdf" -> ascii(b, "%PDF-");
+            case "doc" -> starts(b, 0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1);
+            case "docx" -> isDocxPackage(b);
+            case "txt" -> isUtf8Text(b);
+            default -> false;
+        };
+        if (!valid) throw new IllegalArgumentException("Invalid file content for extension ." + ext + ".");
+        return switch (ext) {
+            case "png" -> "image/png";
+            case "jpg", "jpeg" -> "image/jpeg";
+            case "gif" -> "image/gif";
+            case "webp" -> "image/webp";
+            case "pdf" -> "application/pdf";
+            case "doc" -> "application/msword";
+            case "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+            case "txt" -> "text/plain";
+            default -> "application/octet-stream";
+        };
+    }
+
+    private static boolean mimeCompatible(String ext, String supplied, String detected) {
+        if (supplied.equals(detected)) return true;
+        return switch (ext) {
+            case "jpg", "jpeg" -> supplied.equals("image/jpg") || supplied.equals("image/jpeg");
+            case "doc" -> supplied.equals("application/msword") || supplied.equals("application/octet-stream");
+            case "docx" -> supplied.equals("application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+                    || supplied.equals("application/zip") || supplied.equals("application/octet-stream");
+            case "txt" -> supplied.equals("text/plain");
+            default -> false;
+        };
+    }
+
+    private static boolean isDocxPackage(byte[] data) {
+        if (!starts(data, 0x50, 0x4b, 0x03, 0x04)) return false;
+        boolean contentTypes = false;
+        boolean document = false;
+        try (ZipInputStream zip = new ZipInputStream(new java.io.ByteArrayInputStream(data))) {
+            ZipEntry entry;
+            while ((entry = zip.getNextEntry()) != null) {
+                if ("[Content_Types].xml".equals(entry.getName())) contentTypes = true;
+                if ("word/document.xml".equals(entry.getName())) document = true;
+                if (contentTypes && document) return true;
+            }
+        } catch (IOException ignored) {
+            return false;
+        }
+        return false;
+    }
+
+    private static boolean starts(byte[] data, int... signature) {
+        if (data.length < signature.length) return false;
+        for (int i=0;i<signature.length;i++) if ((data[i] & 0xff) != signature[i]) return false;
+        return true;
+    }
+    private static boolean ascii(byte[] data, String value) { return asciiAt(data, 0, value); }
+    private static boolean asciiAt(byte[] data, int offset, String value) {
+        if (data.length < offset + value.length()) return false;
+        for (int i=0;i<value.length();i++) if (data[offset+i] != (byte)value.charAt(i)) return false;
+        return true;
+    }
+    private static boolean isUtf8Text(byte[] data) {
+        try {
+            CharsetDecoder decoder = StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT);
+            String value = decoder.decode(ByteBuffer.wrap(data)).toString();
+            return value.chars().noneMatch(ch -> ch == 0 || (Character.isISOControl(ch) && ch != '\n' && ch != '\r' && ch != '\t'));
+        } catch (CharacterCodingException e) { return false; }
     }
 
     private Path pathFor(String key) {
