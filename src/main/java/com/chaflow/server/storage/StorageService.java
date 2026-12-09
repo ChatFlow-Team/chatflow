@@ -33,8 +33,8 @@ public final class StorageService {
         this.dataSource = Objects.requireNonNull(dataSource);
         this.root = Objects.requireNonNull(root).toAbsolutePath().normalize();
     }
-
-    public Map<String,Object> upload(long userId, long conversationId, String filename,
+//chaimae Utilisation de Map<String, Object> au lieu d'un modèle Java dédié.
+ public Map<String,Object> upload(long userId, long conversationId, String filename,
                                      String contentType, byte[] bytes) throws Exception {
         if (userId <= 0 || conversationId <= 0) throw new IllegalArgumentException("Invalid conversation.");
         if (filename == null || filename.isBlank() || filename.length() > 255)
@@ -65,6 +65,7 @@ public final class StorageService {
             try {
                 requireMember(c, userId, conversationId);
                 long blobId;
+
                 try (PreparedStatement p = c.prepareStatement("""
                     INSERT INTO chatflow.active_storage_blobs(key,filename,content_type,byte_size,checksum)
                     VALUES(?,?,?,?,?) RETURNING id
@@ -83,6 +84,7 @@ public final class StorageService {
                     p.setLong(1,conversationId); p.setLong(2,userId); p.setString(3,safeName); p.setString(4,messageType);
                     try (ResultSet r=p.executeQuery()) { r.next(); messageId=r.getLong(1); sentAt=r.getTimestamp(2).toInstant().toString(); }
                 }
+
                 try (PreparedStatement p = c.prepareStatement("""
                     INSERT INTO chatflow.active_storage_attachments(name,record_type,record_id,blob_id)
                     VALUES('file','Message',?,?)
@@ -96,8 +98,9 @@ public final class StorageService {
                     p.setLong(1,conversationId); p.executeUpdate();
                 }
                 c.commit(); committed=true;
+                //chaimae Les données de la pièce jointe sont représentées par une Map
                 Map<String,Object> out = new LinkedHashMap<>();
-                out.put("id",messageId); out.put("senderId",userId); out.put("content",safeName);
+                               out.put("id",messageId); out.put("senderId",userId); out.put("content",safeName);
                 out.put("sentAt",sentAt); out.put("type",messageType); out.put("attachment",Map.of(
                         "id",blobId,"filename",safeName,"contentType",detectedMime,"byteSize",bytes.length));
                 return out;
@@ -106,6 +109,7 @@ public final class StorageService {
             if (!committed) Files.deleteIfExists(target);
         }
     }
+    //chaimae Les données retournées lors du téléchargement sont également représentées par une Map.
 
     public Map<String,Object> download(long userId, long blobId) throws Exception {
         String key, filename, mime, checksum;
