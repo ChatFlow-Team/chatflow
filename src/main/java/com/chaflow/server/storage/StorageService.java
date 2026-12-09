@@ -65,6 +65,7 @@ public final class StorageService {
             try {
                 requireMember(c, userId, conversationId);
                 long blobId;
+                // SCRUM-122 - Diyae Fanoui : insertion des métadonnées de la pièce jointe.
                 try (PreparedStatement p = c.prepareStatement("""
                     INSERT INTO chatflow.active_storage_blobs(key,filename,content_type,byte_size,checksum)
                     VALUES(?,?,?,?,?) RETURNING id
@@ -83,6 +84,7 @@ public final class StorageService {
                     p.setLong(1,conversationId); p.setLong(2,userId); p.setString(3,safeName); p.setString(4,messageType);
                     try (ResultSet r=p.executeQuery()) { r.next(); messageId=r.getLong(1); sentAt=r.getTimestamp(2).toInstant().toString(); }
                 }
+                // SCRUM-122 - Diyae Fanoui : association de la pièce jointe au message.
                 try (PreparedStatement p = c.prepareStatement("""
                     INSERT INTO chatflow.active_storage_attachments(name,record_type,record_id,blob_id)
                     VALUES('file','Message',?,?)
@@ -101,6 +103,7 @@ public final class StorageService {
                 out.put("sentAt",sentAt); out.put("type",messageType); out.put("attachment",Map.of(
                         "id",blobId,"filename",safeName,"contentType",detectedMime,"byteSize",bytes.length));
                 return out;
+                // SCRUM-122 - Diyae Fanoui : rollback de la transaction et propagation des erreurs.
             } catch (Exception e) { c.rollback(); throw e; }
         } finally {
             if (!committed) Files.deleteIfExists(target);
@@ -110,6 +113,7 @@ public final class StorageService {
     public Map<String,Object> download(long userId, long blobId) throws Exception {
         String key, filename, mime, checksum;
         long expectedSize;
+        // SCRUM-122 - Diyae Fanoui : recherche des métadonnées par blobId avec contrôle d'accès.
         try (Connection c=dataSource.getConnection(); PreparedStatement p=c.prepareStatement("""
             SELECT b.key,b.filename,b.content_type,b.byte_size,b.checksum
             FROM chatflow.active_storage_blobs b
