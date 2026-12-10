@@ -57,12 +57,12 @@ public final class StorageService {
 
         String key = UUID.randomUUID().toString().replace("-", "");
         Path target = pathFor(key);
-        Files.createDirectories(target.getParent());
-        Files.write(target, bytes, StandardOpenOption.CREATE_NEW);
         boolean committed = false;
         try (Connection c = dataSource.getConnection()) {
             c.setAutoCommit(false);
             try {
+                Files.createDirectories(target.getParent());
+                Files.write(target, bytes, StandardOpenOption.CREATE_NEW);
                 requireMember(c, userId, conversationId);
                 long blobId;
 
@@ -131,7 +131,14 @@ public final class StorageService {
             }
         }
         Path stored = pathFor(key);
-        byte[] data = Files.readAllBytes(stored);
+        byte[] data;
+        try {
+            data = Files.readAllBytes(stored);
+        } catch (NoSuchFileException e) {
+            throw new IOException("The requested attachment is missing from storage.", e);
+        } catch (AccessDeniedException e) {
+            throw new IOException("You do not have permission to access this attachment.", e);
+        }
         if (data.length != expectedSize || !MessageDigest.isEqual(
                 checksum.getBytes(java.nio.charset.StandardCharsets.US_ASCII),
                 sha256(data).getBytes(java.nio.charset.StandardCharsets.US_ASCII))) {

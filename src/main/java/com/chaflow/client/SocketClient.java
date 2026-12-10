@@ -218,8 +218,22 @@ public final class SocketClient {
     }
 
     private static String message(Exception exception) {
+        if (exception instanceof SocketTimeoutException) {
+            return "Connection timed out. Please try again.";
+        }
+
+        if (exception instanceof ConnectException) {
+            return "Cannot connect to ChaFlow server. Please check your connection.";
+        }
+
+        if (exception instanceof SocketException) {
+            return "Connection interrupted. Please try again.";
+        }
+
         String message = exception.getMessage();
-        return message == null ? "Cannot reach ChaFlow server." : message;
+        return message == null || message.isBlank()
+                ? "An unexpected communication error occurred."
+                : message;
     }
 
     private static String stringValue(Map<String, Object> values, String key) {
