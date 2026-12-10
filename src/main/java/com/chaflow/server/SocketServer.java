@@ -126,6 +126,7 @@ public final class SocketServer {
                         }
                         yield message;
                     }
+                    // SCRUM-116 - Diyae Fanoui : traitement de l'envoi d'une pièce jointe via Socket.
                     case "UPLOAD_ATTACHMENT" -> {
                         require(f,6);
                         long conversationId = Long.parseLong(dec(f[2]));
@@ -136,6 +137,7 @@ public final class SocketServer {
                         for (Long recipientId : CHAT.activeParticipantIds(me, conversationId)) CONNECTIONS.publish(recipientId,event);
                         yield uploaded;
                     }
+                    // SCRUM-116 - Diyae Fanoui : traitement du téléchargement d'une pièce jointe via Socket.
                     case "DOWNLOAD_ATTACHMENT" -> {
                         require(f,3);
                         yield STORAGE.download(me, Long.parseLong(dec(f[2])));
