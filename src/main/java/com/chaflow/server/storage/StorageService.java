@@ -10,6 +10,7 @@ import java.sql.*;
 import java.util.*;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
+import com.chaflow.server.dao.PieceJointeDAO;
 
 /**
  * Stores attachment bytes on disk and their metadata in PostgreSQL.
@@ -21,7 +22,7 @@ public final class StorageService {
     private static final Set<String> ALLOWED_EXTENSIONS = Set.of(
             "png", "jpg", "jpeg", "gif", "webp", "pdf", "doc", "docx", "txt"
     );
-
+    private final PieceJointeDAO pieceJointeDAO = new PieceJointeDAO();
     private final DataSource dataSource;
     private final Path root;
 
@@ -64,16 +65,16 @@ public final class StorageService {
                 Files.createDirectories(target.getParent());
                 Files.write(target, bytes, StandardOpenOption.CREATE_NEW);
                 requireMember(c, userId, conversationId);
-                long blobId;
 
-                try (PreparedStatement p = c.prepareStatement("""
-                    INSERT INTO chatflow.active_storage_blobs(key,filename,content_type,byte_size,checksum)
-                    VALUES(?,?,?,?,?) RETURNING id
-                    """)) {
-                    p.setString(1,key); p.setString(2,safeName); p.setString(3,detectedMime);
-                    p.setLong(4,bytes.length); p.setString(5,sha256(bytes));
-                    try (ResultSet r=p.executeQuery()) { r.next(); blobId=r.getLong(1); }
-                }
+                // SCRUM-122 - Diyae Fanoui : insertion des métadonnées de la pièce jointe.
+                long blobId = pieceJointeDAO.insertBlob(
+                        c,
+                        key,
+                        safeName,
+                        detectedMime,
+                        bytes.length,
+                        sha256(bytes)
+                );
                 long messageId;
                 String sentAt;
                 String messageType = detectedMime.startsWith("image/") ? "IMAGE" : "FICHIER";
@@ -84,7 +85,7 @@ public final class StorageService {
                     p.setLong(1,conversationId); p.setLong(2,userId); p.setString(3,safeName); p.setString(4,messageType);
                     try (ResultSet r=p.executeQuery()) { r.next(); messageId=r.getLong(1); sentAt=r.getTimestamp(2).toInstant().toString(); }
                 }
-
+                // SCRUM-122 - Diyae Fanoui : association de la pièce jointe au message.
                 try (PreparedStatement p = c.prepareStatement("""
                     INSERT INTO chatflow.active_storage_attachments(name,record_type,record_id,blob_id)
                     VALUES('file','Message',?,?)
@@ -104,7 +105,15 @@ public final class StorageService {
                 out.put("sentAt",sentAt); out.put("type",messageType); out.put("attachment",Map.of(
                         "id",blobId,"filename",safeName,"contentType",detectedMime,"byteSize",bytes.length));
                 return out;
-            } catch (Exception e) { c.rollback(); throw e; }
+                // SCRUM-122 - Diyae Fanoui : rollback de la transaction et propagation des erreurs.
+            } catch (Exception e) {
+                try {
+                    c.rollback();
+                } catch (SQLException rollbackError) {
+                    e.addSuppressed(rollbackError);
+                }
+                throw e;
+            }
         } finally {
             if (!committed) Files.deleteIfExists(target);
         }
@@ -114,21 +123,18 @@ public final class StorageService {
     public Map<String,Object> download(long userId, long blobId) throws Exception {
         String key, filename, mime, checksum;
         long expectedSize;
-        try (Connection c=dataSource.getConnection(); PreparedStatement p=c.prepareStatement("""
-            SELECT b.key,b.filename,b.content_type,b.byte_size,b.checksum
-            FROM chatflow.active_storage_blobs b
-            JOIN chatflow.active_storage_attachments a ON a.blob_id=b.id
-            JOIN chatflow.message m ON m.id_message=a.record_id
-            JOIN chatflow.participant pm ON pm.id_conversation=m.id_conversation
-            WHERE b.id=? AND a.record_type='Message' AND pm.id_utilisateur=? AND pm.date_sortie IS NULL
-            LIMIT 1
-            """)) {
-            p.setLong(1,blobId); p.setLong(2,userId);
-            try(ResultSet r=p.executeQuery()) {
-                if(!r.next()) throw new IllegalArgumentException("File not found or access denied.");
-                key=r.getString(1); filename=r.getString(2); mime=r.getString(3);
-                expectedSize=r.getLong(4); checksum=r.getString(5);
-            }
+        // SCRUM-122 - Diyae Fanoui : recherche des métadonnées par blobId avec contrôle d'accès.
+        try (Connection c=dataSource.getConnection()) {
+            Map<String, Object> blob = pieceJointeDAO
+                    .findById(c, blobId, userId)
+                    .orElseThrow(() -> new IllegalArgumentException(
+                            "File not found or access denied."
+                    ));
+            key = (String) blob.get("key");
+            filename = (String) blob.get("filename");
+            mime = (String) blob.get("contentType");
+            expectedSize = (Long) blob.get("byteSize");
+            checksum = (String) blob.get("checksum");
         }
         Path stored = pathFor(key);
         byte[] data;
