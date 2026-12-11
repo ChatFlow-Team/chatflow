@@ -208,6 +208,30 @@ class PieceJointeDAOTest {
         } finally { execute("ALTER TABLE chatflow.message DROP CONSTRAINT fail_scrum122"); }
     }
 
+    @ParameterizedTest
+    @ValueSource(longs = {3L, 4L})
+    void uploadRejectsNonMembersBeforeWritingToDisk(long userId)
+            throws Exception {
+
+        Path uploadRoot = storage.resolve("upload-root");
+        StorageService service = new StorageService(dataSource, uploadRoot);
+
+        assertThrows(IllegalArgumentException.class, () ->
+                service.upload(
+                        userId,
+                        1L,
+                        "test.txt",
+                        "text/plain",
+                        "Test upload".getBytes(StandardCharsets.UTF_8)
+                )
+        );
+
+        assertFalse(Files.exists(uploadRoot));
+        assertEquals(0, count("active_storage_blobs"));
+        assertEquals(0, count("active_storage_attachments"));
+        assertEquals(1, count("message"));
+    }
+
     private long count(String table) throws SQLException {
         try (Connection cn = dataSource.getConnection(); Statement s = cn.createStatement();
              ResultSet rs = s.executeQuery("SELECT count(*) FROM chatflow." + table)) {

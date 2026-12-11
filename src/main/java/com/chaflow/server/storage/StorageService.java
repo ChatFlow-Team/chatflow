@@ -62,9 +62,9 @@ public final class StorageService {
         try (Connection c = dataSource.getConnection()) {
             c.setAutoCommit(false);
             try {
+                requireMember(c, userId, conversationId);
                 Files.createDirectories(target.getParent());
                 Files.write(target, bytes, StandardOpenOption.CREATE_NEW);
-                requireMember(c, userId, conversationId);
 
                 // SCRUM-122 - Diyae Fanoui : insertion des métadonnées de la pièce jointe.
                 long blobId = pieceJointeDAO.insertBlob(
