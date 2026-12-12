@@ -267,9 +267,10 @@ public final class MessengerView {
             });
         }
 
-        public void downloadAttachment(String blobId) {
+        public void downloadAttachment(String blobId, String filename) {
             FileChooser chooser = new FileChooser();
-            chooser.setTitle("Enregistrer la pièce jointe");
+            chooser.setTitle("Save the attachment");
+            chooser.setInitialFileName(filename);
             java.io.File destination = chooser.showSaveDialog(page.root().getScene() == null
                     ? null : page.root().getScene().getWindow());
             if (destination == null) return;

@@ -103,8 +103,16 @@
     color: #29243a;
   }
   .message-sent p:last-child { color: #645882; }
+  
+  .message-image-preview {
+    width: 200px;
+    max-width: 100%;
+    height: 150px;
+    object-fit: cover;
+  }
+  .message-image-frame { position: relative; width: 200px; max-width: 100%; }
   .message-image-button {
-    @apply mt-2 max-w-full overflow-hidden rounded-lg;
+    @apply block max-w-full overflow-hidden rounded-lg;
     cursor: zoom-in;
   }
   .message-image-preview {
@@ -113,12 +121,26 @@
     height: 150px;
     object-fit: cover;
   }
-  .attachment-download {
-    @apply flex h-8 w-8 items-center justify-center self-end rounded-full;
-    color: currentColor;
+  .attachment-download-overlay {
+    position: absolute;
+    right: 6px;
+    bottom: 6px;
+    display: flex;
+    width: 28px;
+    height: 28px;
+    align-items: center;
+    justify-content: center;
+    border-radius: 9999px;
+    background: rgb(0 0 0 / 55%);
+    color: #fff;
   }
-  .attachment-download:hover { background-color: rgb(96 66 206 / 12%); }
-  .attachment-download svg { width: 18px; height: 18px; }
+  .attachment-download-overlay:hover { background: rgb(0 0 0 / 75%); }
+  .attachment-download {
+    @apply flex h-8 w-8 shrink-0 items-center justify-center self-center rounded-full border border-line bg-white text-action;
+  }
+  .attachment-download:hover { background-color: #eee9ff; }
+  .attachment-download svg,
+  .attachment-download-overlay svg { width: 16px; height: 16px; }
   .image-lightbox {
     max-width: calc(100vw - 32px);
     max-height: calc(100vh - 32px);
