@@ -120,7 +120,7 @@ public final class StorageService {
             JOIN chatflow.active_storage_attachments a ON a.blob_id=b.id
             JOIN chatflow.message m ON m.id_message=a.record_id
             JOIN chatflow.participant pm ON pm.id_conversation=m.id_conversation
-            WHERE b.id=? AND a.record_type='Message' AND pm.id_utilisateur=? AND pm.date_sortie IS NULL
+            WHERE b.id=? AND a.record_type='Message' AND pm.id_utilisateur=? AND pm.date_sortie IS NULL AND m.supprime_le IS NULL
             LIMIT 1
             """)) {
             p.setLong(1,blobId); p.setLong(2,userId);
@@ -131,6 +131,8 @@ public final class StorageService {
             }
         }
         Path stored = pathFor(key);
+        if (!Files.isRegularFile(stored))
+            throw new IllegalArgumentException("File is no longer available on the server.");
         byte[] data = Files.readAllBytes(stored);
         if (data.length != expectedSize || !MessageDigest.isEqual(
                 checksum.getBytes(java.nio.charset.StandardCharsets.US_ASCII),

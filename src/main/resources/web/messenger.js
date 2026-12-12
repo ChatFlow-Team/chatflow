@@ -11,6 +11,8 @@ const pending = new Set();
 let accountId;
 let selectedId;
 let conversations = [];
+let imageLightbox;
+let imageLightboxImage;
 
 // Conserver un seul contexte audio
 let audioContext = null;
@@ -92,6 +94,46 @@ function element(tag, classes, text) {
   if (classes) node.className = classes;
   if (text != null) node.textContent = text;
   return node;
+}
+
+function downloadIcon() {
+  const namespace = 'http://www.w3.org/2000/svg';
+  const icon = document.createElementNS(namespace, 'svg');
+  icon.setAttribute('viewBox', '0 0 24 24');
+  icon.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS(namespace, 'path');
+  path.setAttribute('d', 'M12 3v12m0 0 5-5m-5 5-5-5M5 19h14');
+  path.setAttribute('fill', 'none');
+  path.setAttribute('stroke', 'currentColor');
+  path.setAttribute('stroke-width', '2');
+  path.setAttribute('stroke-linecap', 'round');
+  path.setAttribute('stroke-linejoin', 'round');
+  icon.append(path);
+  return icon;
+}
+
+function showImagePreview(preview) {
+  if (!imageLightbox) {
+    imageLightbox = element('dialog', 'image-lightbox');
+    imageLightbox.setAttribute('aria-label', 'Aperçu de l’image');
+    imageLightboxImage = element('img', 'image-lightbox-image');
+    const close = element('button', 'image-lightbox-close', '×');
+    close.type = 'button';
+    close.setAttribute('aria-label', 'Fermer l’aperçu');
+    imageLightbox.append(close, imageLightboxImage);
+    close.addEventListener('click', () => imageLightbox.close());
+    imageLightbox.addEventListener('click', event => {
+      if (event.target === imageLightbox) imageLightbox.close();
+    });
+    imageLightbox.addEventListener('close', () => {
+      imageLightboxImage.removeAttribute('src');
+    });
+    document.body.append(imageLightbox);
+  }
+
+  imageLightboxImage.src = preview.src;
+  imageLightboxImage.alt = preview.alt;
+  imageLightbox.showModal();
 }
 
 function initials(name) {
@@ -240,15 +282,23 @@ function showMessages(id, payload) {
     const bubble = element('div', mine ? 'message-bubble message-sent' : 'message-bubble');
     if (entry.attachment) {
       const file = entry.attachment;
-      const download = element('button', 'break-all text-left text-sm font-semibold underline', '📎 ' + file.filename + ' · Télécharger');
+      const download = element('button', 'attachment-download');
       download.type = 'button';
+      download.setAttribute('aria-label', 'Télécharger la pièce jointe');
+      download.title = 'Télécharger la pièce jointe';
+      download.append(downloadIcon());
       download.addEventListener('click', () => window.chatflow.downloadAttachment(String(file.id)));
       bubble.append(download);
       if (String(file.contentType || '').startsWith('image/') && Number(file.byteSize || 0) <= 4 * 1024 * 1024) {
-        const preview = element('img', 'mt-2 max-h-56 max-w-full rounded-lg object-contain');
+        const previewButton = element('button', 'message-image-button');
+        previewButton.type = 'button';
+        previewButton.setAttribute('aria-label', 'Afficher l’image en grand : ' + file.filename);
+        const preview = element('img', 'message-image-preview');
         preview.dataset.attachmentId = String(file.id);
         preview.alt = file.filename;
-        bubble.append(preview);
+        previewButton.append(preview);
+        previewButton.addEventListener('click', () => showImagePreview(preview));
+        bubble.append(previewButton);
         window.chatflow.previewAttachment(String(file.id));
       }
     } else {
