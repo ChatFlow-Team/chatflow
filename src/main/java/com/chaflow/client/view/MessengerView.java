@@ -12,11 +12,15 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ExecutorService;
 import javafx.application.Platform;
+import javafx.scene.control.Alert;
+import javafx.scene.control.ButtonType;
 import javafx.scene.web.WebView;
 import javafx.stage.FileChooser;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.Base64;
+import java.util.Locale;
 
 public final class MessengerView {
     // PostgreSQL bigint identifiers must survive the trip through JavaScript without rounding.
@@ -268,17 +272,54 @@ public final class MessengerView {
         }
 
         public void downloadAttachment(String blobId) {
-            FileChooser chooser = new FileChooser();
-            chooser.setTitle("Enregistrer la pièce jointe");
-            java.io.File destination = chooser.showSaveDialog(page.root().getScene() == null
-                    ? null : page.root().getScene().getWindow());
-            if (destination == null) return;
             run(() -> {
                 try {
                     Map<String,Object> result = chat.downloadAttachment(account.token(), Long.parseLong(blobId));
                     byte[] bytes = Base64.getDecoder().decode(Objects.toString(result.get("data"), ""));
-                    Files.write(destination.toPath(), bytes);
-                    onUi(() -> status("Fichier enregistré : " + destination.getName()));
+                    String filename = Path.of(Objects.toString(result.get("filename"), "fichier")
+                            .replace('\\', '/')).getFileName().toString();
+                    int dot = filename.lastIndexOf('.');
+                    String extension = dot > 0 && dot < filename.length() - 1 ? filename.substring(dot) : "";
+                    onUi(() -> {
+                        FileChooser chooser = new FileChooser();
+                        chooser.setTitle("Enregistrer la pièce jointe");
+                        chooser.setInitialFileName(filename);
+                        if (!extension.isEmpty()) {
+                            chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter(
+                                    "Fichiers " + extension, "*" + extension));
+                        }
+                        java.io.File destination = chooser.showSaveDialog(page.root().getScene() == null
+                                ? null : page.root().getScene().getWindow());
+                        if (destination == null) return;
+                        String chosenName = destination.getName();
+                        Path target = !extension.isEmpty()
+                                && !chosenName.toLowerCase(Locale.ROOT).endsWith(extension.toLowerCase(Locale.ROOT))
+                                ? destination.toPath().resolveSibling(chosenName + extension) : destination.toPath();
+                        run(() -> {
+                            boolean exists = Files.exists(target);
+                            onUi(() -> {
+                                if (exists) {
+                                    Alert confirmation = new Alert(Alert.AlertType.CONFIRMATION,
+                                            "Le fichier « " + target.getFileName() + " » existe déjà. Le remplacer ?",
+                                            ButtonType.YES, ButtonType.CANCEL);
+                                    confirmation.setTitle("Confirmer le remplacement");
+                                    confirmation.setHeaderText(null);
+                                    if (page.root().getScene() != null) {
+                                        confirmation.initOwner(page.root().getScene().getWindow());
+                                    }
+                                    if (confirmation.showAndWait().orElse(ButtonType.CANCEL) != ButtonType.YES) return;
+                                }
+                                run(() -> {
+                                    if (exists) {
+                                        Files.write(target, bytes);
+                                    } else {
+                                        Files.write(target, bytes, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+                                    }
+                                    onUi(() -> status("Fichier enregistré : " + target.getFileName()));
+                                });
+                            });
+                        });
+                    });
                 } catch (Exception error) {
                     onUi(() -> status(errorMessage(error)));
                 }

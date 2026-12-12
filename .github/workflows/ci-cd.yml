@@ -23,8 +23,13 @@ jobs:
           java-version: '21'
           cache: maven
 
+      - name: Check Docker
+        run: |
+          docker version
+          docker info
+
       - name: Build and verify ChatFlow
-        run: mvn -B clean verify
+        run: mvn -B -Dapi.version=1.44 clean verify
 
       - name: Upload ChatFlow artifacts
         if: success()
