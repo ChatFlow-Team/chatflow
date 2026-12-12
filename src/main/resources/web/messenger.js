@@ -280,16 +280,21 @@ function showMessages(id, payload) {
       line.append(avatar);
     }
     const bubble = element('div', mine ? 'message-bubble message-sent' : 'message-bubble');
+    let sideAction = null;
     if (entry.attachment) {
       const file = entry.attachment;
-      const download = element('button', 'attachment-download');
+      const isImage = String(file.contentType || '').startsWith('image/')
+        && Number(file.byteSize || 0) <= 4 * 1024 * 1024;
+
+      const download = element('button', isImage ? 'attachment-download-overlay' : 'attachment-download');
       download.type = 'button';
-      download.setAttribute('aria-label', 'Télécharger la pièce jointe');
-      download.title = 'Télécharger la pièce jointe';
+      download.setAttribute('aria-label', 'Télécharger ' + file.filename);
+      download.title = 'Télécharger ' + file.filename;
       download.append(downloadIcon());
-      download.addEventListener('click', () => window.chatflow.downloadAttachment(String(file.id)));
-      bubble.append(download);
-      if (String(file.contentType || '').startsWith('image/') && Number(file.byteSize || 0) <= 4 * 1024 * 1024) {
+      download.addEventListener('click', () => window.chatflow.downloadAttachment(String(file.id), file.filename));
+
+      if (isImage) {
+        const frame = element('div', 'message-image-frame');
         const previewButton = element('button', 'message-image-button');
         previewButton.type = 'button';
         previewButton.setAttribute('aria-label', 'Afficher l’image en grand : ' + file.filename);
@@ -298,14 +303,21 @@ function showMessages(id, payload) {
         preview.alt = file.filename;
         previewButton.append(preview);
         previewButton.addEventListener('click', () => showImagePreview(preview));
-        bubble.append(previewButton);
+        frame.append(previewButton, download);
+        bubble.append(frame);
         window.chatflow.previewAttachment(String(file.id));
+      } else {
+        const name = element('span', 'block max-w-[240px] truncate text-sm font-semibold', file.filename);
+        name.title = file.filename;
+        bubble.append(name);
+        sideAction = download;
       }
     } else {
       bubble.append(element('p', 'whitespace-pre-wrap', entry.content || ''));
     }
     bubble.append(element('p', mine ? 'text-[10px] text-white' : 'text-[10px] text-muted', timeLabel(date)));
     line.append(bubble);
+    if (sideAction) line.append(sideAction);
     list.append(line);
   }
   history.scrollTop = atBottom ? history.scrollHeight : previousTop;
