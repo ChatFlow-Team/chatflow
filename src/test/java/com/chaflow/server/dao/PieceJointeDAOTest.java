@@ -232,6 +232,60 @@ class PieceJointeDAOTest {
         assertEquals(1, count("message"));
     }
 
+    @Test void missingAndDamagedFilesHaveSpecificDownloadErrors() throws Exception {
+        StorageService service = new StorageService(dataSource, storage);
+        Map<?, ?> result = (Map<?, ?>) service.upload(1, 1, "test.txt", "text/plain", new byte[]{65, 66}).get("attachment");
+        long id = ((Number) result.get("id")).longValue();
+        Path stored;
+        try (var files = Files.walk(storage)) { stored = files.filter(Files::isRegularFile).findFirst().orElseThrow(); }
+        Files.write(stored, new byte[]{65, 67});
+        assertTrue(assertThrows(java.io.IOException.class, () -> service.download(2, id)).getMessage().contains("endommagé"));
+        Files.delete(stored);
+        assertTrue(assertThrows(java.io.IOException.class, () -> service.download(2, id)).getMessage().contains("introuvable"));
+    }
+
+    @Test void diskWriteFailureDoesNotCreateDatabaseRows() throws Exception {
+        Path blocked = Files.writeString(storage.resolve("not-a-directory"), "preserve");
+        StorageService service = new StorageService(dataSource, blocked);
+        assertThrows(java.io.IOException.class, () -> service.upload(1, 1, "test.txt", "text/plain", new byte[]{65}));
+        assertEquals("preserve", Files.readString(blocked));
+        assertEquals(0, count("active_storage_blobs"));
+        assertEquals(0, count("active_storage_attachments"));
+        assertEquals(1, count("message"));
+    }
+
+    @Test void failedFileCleanupDoesNotHideTheSqlFailure() throws Exception {
+        DataSource failingInsert = (DataSource) Proxy.newProxyInstance(
+                DataSource.class.getClassLoader(), new Class<?>[]{DataSource.class}, (proxy, method, args) -> {
+                    try {
+                        Object result = method.invoke(dataSource, args);
+                        if (!method.getName().equals("getConnection")) return result;
+                        Connection real = (Connection) result;
+                        return Proxy.newProxyInstance(Connection.class.getClassLoader(), new Class<?>[]{Connection.class},
+                                (connectionProxy, connectionMethod, connectionArgs) -> {
+                                    if (connectionMethod.getName().equals("prepareStatement")
+                                            && connectionArgs[0].toString().contains("INSERT INTO chatflow.active_storage_blobs")) {
+                                        Path file;
+                                        try (var files = Files.walk(storage)) { file = files.filter(Files::isRegularFile).findFirst().orElseThrow(); }
+                                        Files.delete(file);
+                                        Files.createDirectory(file);
+                                        Files.writeString(file.resolve("busy"), "cleanup failure");
+                                        throw new SQLException("Original insert failure", "08006");
+                                    }
+                                    try { return connectionMethod.invoke(real, connectionArgs); }
+                                    catch (InvocationTargetException error) { throw error.getCause(); }
+                                });
+                    } catch (InvocationTargetException error) { throw error.getCause(); }
+                });
+        SQLException error = assertThrows(SQLException.class, () -> new StorageService(failingInsert, storage)
+                .upload(1, 1, "test.txt", "text/plain", new byte[]{65}));
+        assertEquals("Original insert failure", error.getMessage());
+        assertEquals(1, error.getSuppressed().length);
+        assertInstanceOf(java.nio.file.DirectoryNotEmptyException.class, error.getSuppressed()[0]);
+        assertEquals(0, count("active_storage_blobs"));
+        assertEquals(1, count("message"));
+    }
+
     private long count(String table) throws SQLException {
         try (Connection cn = dataSource.getConnection(); Statement s = cn.createStatement();
              ResultSet rs = s.executeQuery("SELECT count(*) FROM chatflow." + table)) {

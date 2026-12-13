@@ -1,6 +1,7 @@
 package com.chaflow.server.storage;
 
 import javax.sql.DataSource;
+import com.chaflow.shared.AttachmentFiles;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.*;
@@ -37,34 +38,39 @@ public final class StorageService {
 //chaimae Utilisation de Map<String, Object> au lieu d'un modèle Java dédié.
  public Map<String,Object> upload(long userId, long conversationId, String filename,
                                      String contentType, byte[] bytes) throws Exception {
-        if (userId <= 0 || conversationId <= 0) throw new IllegalArgumentException("Invalid conversation.");
+        if (userId <= 0 || conversationId <= 0) throw new IllegalArgumentException("Conversation invalide.");
         if (filename == null || filename.isBlank() || filename.length() > 255)
-            throw new IllegalArgumentException("Invalid filename.");
+            throw new IllegalArgumentException("Nom de fichier invalide.");
         if (bytes == null || bytes.length == 0 || bytes.length > MAX_FILE_SIZE)
-            throw new IllegalArgumentException("Files must be between 1 byte and 12 MB.");
+            throw new IllegalArgumentException("Le fichier doit contenir de 1 octet à 12 Mo.");
 
         String safeName = Paths.get(filename.replace('\\', '/')).getFileName().toString();
-        if (safeName.isBlank() || safeName.contains("..")) throw new IllegalArgumentException("Invalid filename.");
+        if (safeName.isBlank() || safeName.contains("..")) throw new IllegalArgumentException("Nom de fichier invalide.");
         String extension = extensionOf(safeName);
         if (!ALLOWED_EXTENSIONS.contains(extension))
-            throw new IllegalArgumentException("Unsupported file type. Allowed: images, PDF, DOC, DOCX and TXT.");
+            throw new IllegalArgumentException("Type de fichier refusé. Formats acceptés : images, PDF, DOC, DOCX et TXT.");
 
         String detectedMime = detectMime(extension, bytes);
         String suppliedMime = contentType == null ? "" : contentType.toLowerCase(Locale.ROOT).trim();
         if (!suppliedMime.isEmpty() && !suppliedMime.equals("application/octet-stream")
                 && !mimeCompatible(extension, suppliedMime, detectedMime)) {
-            throw new IllegalArgumentException("The file content does not match its declared type.");
+            throw new IllegalArgumentException("Le contenu du fichier ne correspond pas à son type déclaré.");
         }
 
         String key = UUID.randomUUID().toString().replace("-", "");
         Path target = pathFor(key);
         boolean committed = false;
+        boolean created = false;
+        Throwable failure = null;
         try (Connection c = dataSource.getConnection()) {
             c.setAutoCommit(false);
             try {
                 requireMember(c, userId, conversationId);
                 Files.createDirectories(target.getParent());
-                Files.write(target, bytes, StandardOpenOption.CREATE_NEW);
+                try (var output = Files.newOutputStream(target, StandardOpenOption.CREATE_NEW)) {
+                    created = true;
+                    output.write(bytes);
+                }
 
                 // SCRUM-122 - Diyae Fanoui : insertion des métadonnées de la pièce jointe.
                 long blobId = pieceJointeDAO.insertBlob(
@@ -114,8 +120,11 @@ public final class StorageService {
                 }
                 throw e;
             }
+        } catch (Exception | Error error) {
+            failure = error;
+            throw error;
         } finally {
-            if (!committed) Files.deleteIfExists(target);
+            if (!committed && created) AttachmentFiles.deleteIncomplete(target, failure);
         }
     }
     //chaimae Les données retournées lors du téléchargement sont également représentées par une Map.
@@ -128,7 +137,7 @@ public final class StorageService {
             Map<String, Object> blob = pieceJointeDAO
                     .findById(c, blobId, userId)
                     .orElseThrow(() -> new IllegalArgumentException(
-                            "File not found or access denied."
+                            "Pièce jointe introuvable ou accès non autorisé."
                     ));
             key = (String) blob.get("key");
             filename = (String) blob.get("filename");
@@ -141,14 +150,14 @@ public final class StorageService {
         try {
             data = Files.readAllBytes(stored);
         } catch (NoSuchFileException e) {
-            throw new IOException("The requested attachment is missing from storage.", e);
+            throw new AttachmentException("Le fichier demandé est introuvable sur le serveur.", e);
         } catch (AccessDeniedException e) {
-            throw new IOException("You do not have permission to access this attachment.", e);
+            throw new AttachmentException("Le serveur ne peut pas lire ce fichier : accès refusé.", e);
         }
         if (data.length != expectedSize || !MessageDigest.isEqual(
                 checksum.getBytes(java.nio.charset.StandardCharsets.US_ASCII),
                 sha256(data).getBytes(java.nio.charset.StandardCharsets.US_ASCII))) {
-            throw new IOException("Stored file integrity check failed.");
+            throw new AttachmentException("Ce fichier est incomplet ou endommagé. Téléchargement refusé.", null);
         }
         return Map.of("id",blobId,"filename",filename,"contentType",mime,
                 "data",Base64.getEncoder().encodeToString(data));
@@ -172,7 +181,7 @@ public final class StorageService {
             case "txt" -> isUtf8Text(b);
             default -> false;
         };
-        if (!valid) throw new IllegalArgumentException("Invalid file content for extension ." + ext + ".");
+        if (!valid) throw new IllegalArgumentException("Le contenu du fichier est invalide pour l’extension ." + ext + ".");
         return switch (ext) {
             case "png" -> "image/png";
             case "jpg", "jpeg" -> "image/jpeg";
@@ -236,15 +245,15 @@ public final class StorageService {
     }
 
     private Path pathFor(String key) {
-        if (key == null || !key.matches("[a-f0-9]{32}")) throw new IllegalArgumentException("Invalid storage key.");
+        if (key == null || !key.matches("[a-f0-9]{32}")) throw new IllegalArgumentException("Les informations de stockage de ce fichier sont invalides.");
         Path path=root.resolve(key.substring(0,2)).resolve(key.substring(2,4)).resolve(key).normalize();
-        if(!path.startsWith(root)) throw new IllegalArgumentException("Invalid storage path.");
+        if(!path.startsWith(root)) throw new IllegalArgumentException("Le chemin de stockage de ce fichier est invalide.");
         return path;
     }
     private static void requireMember(Connection c,long user,long conversation)throws SQLException {
         try(PreparedStatement p=c.prepareStatement("SELECT 1 FROM chatflow.participant WHERE id_utilisateur=? AND id_conversation=? AND date_sortie IS NULL")) {
             p.setLong(1,user); p.setLong(2,conversation);
-            try(ResultSet r=p.executeQuery()) { if(!r.next()) throw new IllegalArgumentException("You are not a member of this conversation."); }
+            try(ResultSet r=p.executeQuery()) { if(!r.next()) throw new IllegalArgumentException("Vous n’êtes pas autorisé à envoyer un fichier dans cette conversation."); }
         }
     }
     private static String sha256(byte[] bytes)throws Exception {

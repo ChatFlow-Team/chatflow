@@ -12,6 +12,10 @@ import com.chaflow.server.repository.JdbcUserRepository;
 import com.chaflow.server.config.ServerConfig;
 import com.chaflow.server.socket.ClientConnectionRegistry;
 import com.chaflow.server.storage.StorageService;
+import com.chaflow.server.storage.AttachmentException;
+import com.chaflow.shared.SocketFrames;
+import java.nio.file.AccessDeniedException;
+import java.sql.SQLException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.io.*;
@@ -49,7 +53,7 @@ public final class SocketServer {
              BufferedReader reader = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
              BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8))) {
             socket.setSoTimeout(120000);
-            String request = reader.readLine();
+            String request = SocketFrames.read(reader);
             if (request != null && request.startsWith("EVENTS\t")) {
                 handleEventConnection(socket, reader, writer, request);
                 return;
@@ -131,7 +135,8 @@ public final class SocketServer {
                         require(f,6);
                         long conversationId = Long.parseLong(dec(f[2]));
                         byte[] bytes = Base64.getDecoder().decode(dec(f[5]));
-                        Map<String,Object> uploaded = STORAGE.upload(me, conversationId, dec(f[3]), dec(f[4]), bytes);
+                        Map<String,Object> uploaded = attachmentRequest(
+                                () -> STORAGE.upload(me, conversationId, dec(f[3]), dec(f[4]), bytes));
                         Map<String,Object> event = Map.of("event","MESSAGE_RECEIVED",
                                 "data",Map.of("conversationId",conversationId,"message",uploaded));
                         for (Long recipientId : CHAT.activeParticipantIds(me, conversationId)) CONNECTIONS.publish(recipientId,event);
@@ -140,7 +145,7 @@ public final class SocketServer {
                     // SCRUM-116 - Diyae Fanoui : traitement du téléchargement d'une pièce jointe via Socket.
                     case "DOWNLOAD_ATTACHMENT" -> {
                         require(f,3);
-                        yield STORAGE.download(me, Long.parseLong(dec(f[2])));
+                        yield attachmentRequest(() -> STORAGE.download(me, Long.parseLong(dec(f[2]))));
                     }
                     case "LOGOUT" -> {
                         String token = dec(f[1]);
@@ -153,8 +158,30 @@ public final class SocketServer {
                 };
             }
             return "OK\t"+enc(JSON.writeValueAsString(result));
+        } catch (AttachmentException error) {
+            error.printStackTrace();
+            return "ERROR\t" + enc(error.getMessage());
         } catch (IllegalArgumentException e) { return "ERROR\t"+enc(e.getMessage()==null?"Invalid request.":e.getMessage()); }
         catch (Exception e) { e.printStackTrace(); return "ERROR\t"+enc("Server error. Check the server logs."); }
+    }
+
+    private static Map<String, Object> attachmentRequest(AttachmentRequest request) throws Exception {
+        try {
+            return request.execute();
+        } catch (AttachmentException error) {
+            throw error;
+        } catch (SQLException error) {
+            throw new AttachmentException("L’accès aux données de la pièce jointe a échoué. Réessayez ultérieurement.", error);
+        } catch (AccessDeniedException error) {
+            throw new AttachmentException("Le serveur ne peut pas accéder au stockage des fichiers.", error);
+        } catch (IOException error) {
+            throw new AttachmentException("Le serveur n’a pas pu lire ou enregistrer le fichier. Réessayez ultérieurement.", error);
+        }
+    }
+
+    @FunctionalInterface
+    private interface AttachmentRequest {
+        Map<String, Object> execute() throws Exception;
     }
 
     private static Map<String,Object> account(AuthService.Account a){try{AUTH.setOnlineStatus(a.id(),"EN_LIGNE");}catch(Exception e){throw new IllegalStateException("Could not update account status.",e);}String token=UUID.randomUUID().toString();SESSIONS.put(token,a.id());Map<String,Object> m=new LinkedHashMap<>();m.put("id",a.id());m.put("phone",a.phone());m.put("username",a.username());m.put("displayName",a.displayName());m.put("token",token);return m;}

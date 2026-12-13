@@ -2,6 +2,7 @@ package com.chaflow.client;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.chaflow.shared.SocketFrames;
 import java.io.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
@@ -97,6 +98,11 @@ public final class SocketClient implements AutoCloseable {
         return object("DOWNLOAD_ATTACHMENT", token, Long.toString(blobId));
     }
 
+    /** The server explicitly rejected the request, unlike an unconfirmed network transfer. */
+    public static final class ServerException extends IOException {
+        public ServerException(String message) { super(message); }
+    }
+
     public void logout(String token) throws IOException {
         raw("LOGOUT", token);
     }
@@ -168,7 +174,7 @@ public final class SocketClient implements AutoCloseable {
                     writer.newLine();
                     writer.flush();
 
-                    String handshake = reader.readLine();
+                    String handshake = SocketFrames.read(reader);
                     if (handshake == null) throw new IOException("Server closed the realtime connection.");
                     String[] hello = handshake.split("\\t", -1);
                     if (hello.length != 2) throw new IOException("Invalid realtime handshake.");
@@ -178,7 +184,7 @@ public final class SocketClient implements AutoCloseable {
 
                     connection.setSoTimeout(0);
                     String line;
-                    while (!closed && (line = reader.readLine()) != null) {
+                    while (!closed && (line = SocketFrames.read(reader)) != null) {
                         String[] parts = line.split("\\t", -1);
                         if (parts.length != 2 || !"EVENT".equals(parts[0])) {
                             throw new IOException("Invalid realtime event frame.");
@@ -251,12 +257,12 @@ public final class SocketClient implements AutoCloseable {
                 writer.write(request.toString());
                 writer.newLine();
                 writer.flush();
-                String response = reader.readLine();
+                String response = SocketFrames.read(reader);
                 if (response == null) throw new IOException("Server closed the connection.");
                 String[] parts = response.split("\\t", -1);
                 if (parts.length != 2) throw new IOException("Unexpected server response.");
                 String payload = new String(DEC.decode(parts[1]), StandardCharsets.UTF_8);
-                if ("ERROR".equals(parts[0])) throw new IOException(payload);
+                if ("ERROR".equals(parts[0])) throw new ServerException(payload);
                 if (!"OK".equals(parts[0])) throw new IOException("Unexpected server response.");
                 return payload;
             }

@@ -110,6 +110,15 @@ class JavaFxSocketIntegrationTest {
             script("Array.from(document.querySelectorAll('.conversation-row')).find(b => b.textContent.includes('" + name + "')).click()");
             await("discussion " + name, () -> is("document.getElementById('contact-name').textContent === '" + name + "'"));
         }
+        void upload(String name, String content) throws Exception {
+            // JavaFX 21 WebKit lacks DataTransfer.items: provide a selected File while keeping
+            // the production change handler and real asynchronous FileReader path.
+            script("(() => { const file = new File([" + JSON.writeValueAsString(content) + "], "
+                    + JSON.writeValueAsString(name) + ", {type: 'text/plain'}); "
+                    + "const input = document.getElementById('attachment'); "
+                    + "Object.defineProperty(input, 'files', {configurable: true, value: [file]}); "
+                    + "input.dispatchEvent(new Event('change', {bubbles: true})); })()");
+        }
         void capture(String name) throws Exception {
             String output = System.getProperty("chatflow.captures");
             if (output == null) return;
@@ -142,6 +151,8 @@ class JavaFxSocketIntegrationTest {
             thread.setDaemon(true);
             return thread;
         });
+        volatile boolean dropUploadConfirmation;
+        volatile boolean truncateDownload;
         volatile String failCommand = "";
         volatile String holdCommand = "";
         volatile String token;
@@ -189,6 +200,12 @@ class JavaFxSocketIntegrationTest {
                         if (first == null) return;
                         if ((command.equals("REGISTER") || command.equals("LOGIN")) && first.startsWith("OK\t")) {
                             token = JSON.readTree(Base64.getUrlDecoder().decode(first.substring(3))).get("token").asText();
+                        }
+                        if (command.equals("UPLOAD_ATTACHMENT") && dropUploadConfirmation) return;
+                        if (command.equals("DOWNLOAD_ATTACHMENT") && truncateDownload) {
+                            outgoing.print(first.substring(0, Math.max(1, first.length() / 2)));
+                            outgoing.flush();
+                            return;
                         }
                         outgoing.println(first);
                         if (command.equals("EVENTS")) {
@@ -287,6 +304,35 @@ class JavaFxSocketIntegrationTest {
             await("erreur réseau et réactivation Envoyer", () -> b.is("!document.getElementById('send').disabled && !document.getElementById('status').hidden && document.getElementById('message').value === 'Brouillon conservé'"));
             proxyB.failCommand = "";
             b.capture("scrum53-erreur-envoi");
+
+            a.upload("refused.exe", "invalid attachment");
+            await("type de pièce jointe refusé et bouton réactivé", () -> a.is("!document.getElementById('attach').disabled && document.getElementById('status').textContent.includes('Envoi refusé')"));
+            a.upload("attachment.txt", "Pièce jointe SCRUM105");
+            await("envoi pièce jointe réussi", () -> a.is("!document.getElementById('attach').disabled && document.getElementById('status').textContent.includes('Fichier envoyé')"));
+            await("pièce jointe reçue dans le second client", () -> b.is("document.querySelector('button[data-download-id]') !== null"));
+            String blobId = b.script("document.querySelector('button[data-download-id]').dataset.downloadId").toString();
+            proxyB.truncateDownload = true;
+            b.script("document.querySelector('button[data-download-id]').click()");
+            await("téléchargement tronqué et bouton réactivé", () -> b.is("!document.querySelector('button[data-download-id]').disabled && document.getElementById('status').textContent.includes('incomplètes')"));
+            b.capture("scrum105-telechargement-interrompu");
+            proxyB.truncateDownload = false;
+            assertArrayEquals("Pièce jointe SCRUM105".getBytes(StandardCharsets.UTF_8), Base64.getDecoder().decode(
+                    direct.downloadAttachment(proxyB.token, Long.parseLong(blobId)).get("data").toString()));
+            b.script("window.chatflow.downloadAttachment('9223372036854775807')");
+            await("pièce jointe introuvable affichée", () -> b.is("document.getElementById('status').textContent.includes('introuvable')"));
+            b.capture("scrum105-fichier-introuvable");
+            proxyA.dropUploadConfirmation = true;
+            a.upload("unconfirmed.txt", "Accusé de réception perdu SCRUM105");
+            await("envoi non confirmé expliqué", () -> a.is("!document.getElementById('attach').disabled && document.getElementById('status').textContent.includes('Envoi non confirmé')"));
+            await("envoi effectivement reçu malgré confirmation perdue", () -> b.is("document.getElementById('messages').textContent.includes('unconfirmed.txt')"));
+            a.capture("scrum105-envoi-non-confirme");
+            proxyA.dropUploadConfirmation = false;
+            long unconfirmedCount = direct.messages(proxyA.token,
+                    ((Number) direct.conversations(proxyA.token).getFirst().get("id")).longValue()).stream()
+                    .filter(row -> "unconfirmed.txt".equals(row.get("content"))).count();
+            assertEquals(1, unconfirmedCount, "The UI must never retry an unconfirmed upload automatically");
+            a.upload("retry.txt", "Nouvel envoi après erreur SCRUM105");
+            await("nouvel envoi possible après erreur", () -> a.is("!document.getElementById('attach').disabled && document.getElementById('status').textContent.includes('Fichier envoyé')"));
 
             proxyB.hold("MESSAGES");
             b.select("Alice SCRUM53");
