@@ -7,10 +7,23 @@ import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.function.Consumer;
+import java.util.concurrent.ConcurrentHashMap;
 
-public final class SocketClient {
-    private static final String HOST = System.getProperty("chaflow.host", "127.0.0.1");
-    private static final int PORT = Integer.getInteger("chaflow.port", 5050);
+public final class SocketClient implements AutoCloseable {
+    private final String host;
+    private final int port;
+    private final Set<Socket> requests = ConcurrentHashMap.newKeySet();
+    private final Set<EventConnection> listeners = ConcurrentHashMap.newKeySet();
+    private volatile boolean closed;
+
+    public SocketClient() {
+        this(System.getProperty("chaflow.host", "127.0.0.1"), Integer.getInteger("chaflow.port", 5050));
+    }
+
+    public SocketClient(String host, int port) {
+        this.host = Objects.requireNonNull(host);
+        this.port = port;
+    }
     private static final Base64.Encoder ENC = Base64.getUrlEncoder().withoutPadding();
     private static final Base64.Decoder DEC = Base64.getUrlDecoder();
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -84,30 +97,51 @@ public final class SocketClient {
         return object("DOWNLOAD_ATTACHMENT", token, Long.toString(blobId));
     }
 
-    public void logout(String token) {
+    public void logout(String token) throws IOException {
+        raw("LOGOUT", token);
+    }
+
+    /** Called on a background thread to interrupt in-flight requests and event reads. */
+    @Override
+    public void close() {
+        closed = true;
+        listeners.forEach(EventConnection::close);
+        requests.forEach(SocketClient::closeSocket);
+    }
+
+    private static void closeSocket(Socket socket) {
         try {
-            raw("LOGOUT", token);
+            socket.close();
         } catch (IOException ignored) {
+            // The socket is already closed or unusable.
         }
     }
 
     public EventConnection listenEvents(String token, Consumer<Map<String, Object>> onEvent,
                                         Consumer<Exception> onError) {
-        EventConnection connection = new EventConnection(token, onEvent, onError);
-        connection.start();
+        EventConnection connection = new EventConnection(host, port, token, onEvent, onError, listeners::remove);
+        listeners.add(connection);
+        if (closed || Thread.currentThread().isInterrupted()) connection.close();
+        else connection.start();
         return connection;
     }
 
     public static final class EventConnection implements AutoCloseable {
+        private final String host;
+        private final int port;
         private final String token;
+        private final Consumer<EventConnection> onClose;
         private final Consumer<Map<String, Object>> onEvent;
         private final Consumer<Exception> onError;
         private volatile Socket socket;
         private volatile boolean closed;
         private Thread thread;
 
-        private EventConnection(String token, Consumer<Map<String, Object>> onEvent,
-                                Consumer<Exception> onError) {
+        private EventConnection(String host, int port, String token, Consumer<Map<String, Object>> onEvent,
+                                Consumer<Exception> onError, Consumer<EventConnection> onClose) {
+            this.onClose = onClose;
+            this.host = host;
+            this.port = port;
             this.token = Objects.requireNonNull(token);
             this.onEvent = Objects.requireNonNull(onEvent);
             this.onError = Objects.requireNonNull(onError);
@@ -124,8 +158,8 @@ public final class SocketClient {
             try (Socket connection = new Socket()) {
                 socket = connection;
                 if (closed) return;
-                connection.connect(new InetSocketAddress(HOST, PORT), 4000);
-                connection.setSoTimeout(0);
+                connection.connect(new InetSocketAddress(host, port), 4000);
+                connection.setSoTimeout(4000);
                 try (BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(
                         connection.getOutputStream(), StandardCharsets.UTF_8));
                      BufferedReader reader = new BufferedReader(new InputStreamReader(
@@ -142,6 +176,7 @@ public final class SocketClient {
                     if ("ERROR".equals(hello[0])) throw new IOException(payload);
                     if (!"OK".equals(hello[0])) throw new IOException("Unexpected realtime handshake.");
 
+                    connection.setSoTimeout(0);
                     String line;
                     while (!closed && (line = reader.readLine()) != null) {
                         String[] parts = line.split("\\t", -1);
@@ -157,6 +192,7 @@ public final class SocketClient {
                 if (!closed) onError.accept(exception);
             } finally {
                 socket = null;
+                onClose.accept(this);
             }
         }
 
@@ -171,6 +207,7 @@ public final class SocketClient {
                 }
             }
             if (thread != null) thread.interrupt();
+            onClose.accept(this);
         }
     }
 
@@ -195,9 +232,18 @@ public final class SocketClient {
             request.append('\t').append(ENC.encodeToString((value == null ? "" : value)
                     .getBytes(StandardCharsets.UTF_8)));
         }
-        try (Socket socket = new Socket()) {
-            socket.connect(new InetSocketAddress(HOST, PORT), 4000);
-            socket.setSoTimeout(120000);
+        Socket socket = new Socket();
+        requests.add(socket);
+        try (socket) {
+            if (closed || Thread.currentThread().isInterrupted()) {
+                throw new SocketException("Client connection closed.");
+            }
+            socket.connect(new InetSocketAddress(host, port), 4000);
+            socket.setSoTimeout(switch (command) {
+                case "UPLOAD_ATTACHMENT", "DOWNLOAD_ATTACHMENT" -> 120000;
+                case "LOGOUT" -> 4000;
+                default -> 12000;
+            });
             try (BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(
                     socket.getOutputStream(), StandardCharsets.UTF_8));
                  BufferedReader reader = new BufferedReader(new InputStreamReader(
@@ -214,10 +260,14 @@ public final class SocketClient {
                 if (!"OK".equals(parts[0])) throw new IOException("Unexpected server response.");
                 return payload;
             }
+        } catch (IllegalArgumentException error) {
+            throw new IOException("Unexpected server response.", error);
+        } finally {
+            requests.remove(socket);
         }
     }
 
-    private static String message(Exception exception) {
+    public static String message(Exception exception) {
         if (exception instanceof SocketTimeoutException) {
             return "Connection timed out. Please try again.";
         }

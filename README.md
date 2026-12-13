@@ -309,3 +309,52 @@ Le client et le serveur doivent utiliser le même port/adresse configurés (`cha
   la base ne sauvegarde pas le contenu binaire.
 - Pour une production exposée sur Internet, ajouter antivirus/scan de contenu, quotas par utilisateur,
   chiffrement au repos, limitation de débit et un mécanisme de nettoyage des blobs orphelins.
+
+
+## SCRUM-53 — Intégration Socket et cycle de vie JavaFX
+
+Les écrans utilisent les contrôleurs et services existants. Les requêtes passent par
+l’exécuteur `chatflow-network` et l’écoute temps réel possède son propre thread.
+Les réponses mettent à jour le WebView via `Platform.runLater()`.
+
+À la déconnexion ou à la fermeture, les tâches en attente sont annulées et les
+sockets actives sont fermées en arrière-plan. Un thread de nettoyage indépendant
+et non daemon laisse le `LOGOUT` se terminer. Les délais de lecture sont de
+12 secondes pour les requêtes ordinaires, 120 secondes pour les pièces jointes et
+4 secondes pour `LOGOUT` et la négociation du canal d’événements. Le délai de
+connexion TCP est de 4 secondes. Une reconnexion crée un nouveau transport.
+Si le serveur ne confirme pas la déconnexion, un message apparaît sur le formulaire
+de connexion. À la fermeture de l’application, cette erreur est écrite sur stderr.
+Une interruption du canal temps réel affiche un bandeau persistant invitant à se
+déconnecter puis se reconnecter.
+
+Tests ciblés du transport, avec JDK 21 :
+
+```bash
+mvn -B -Dtest=SocketClientTest test
+```
+
+Vérification complète avec Docker disponible, comme dans la CI du dépôt :
+
+```bash
+mvn -B -Dapi.version=1.44 clean verify
+```
+
+Le test JavaFX est activé explicitement et nécessite une session graphique ainsi
+que le serveur TCP et PostgreSQL de Compose. Il ouvre deux fenêtres indépendantes,
+avec deux comptes et deux canaux temps réel. Un relais TCP local transmet les
+requêtes au vrai serveur et simule des coupures sur un seul client. Les scénarios
+couvrent l’inscription, la connexion au clavier, les erreurs réseau, les échanges
+bidirectionnels, la navigation, l’historique après reconnexion, l’annulation d’une
+lecture bloquée, la révocation de session à la fermeture et le maintien de l’autre
+client connecté. Un troisième compte fictif sert à vérifier une seconde conversation.
+
+```bash
+DOCKER_DEFAULT_PLATFORM=linux/amd64 docker compose up --build -d
+mvn -B -Dtest=JavaFxSocketIntegrationTest -Dchatflow.uiTests=true test
+```
+
+Utiliser `-Dchatflow.captures=/chemin/absolu` pour enregistrer les captures du test.
+Les comptes fictifs `scrum53_*` et leurs messages restent dans la base locale
+pour revue. Les volumes Compose existants
+sont conservés.

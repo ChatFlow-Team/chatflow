@@ -8,13 +8,13 @@ import java.util.Objects;
 import java.util.function.Consumer;
 
 /** Sole client-side transport adapter. It speaks the existing socket protocol. */
-public final class SocketService {
+public final class SocketService implements AutoCloseable {
     private final SocketClient transport;
     public SocketService(){this(new SocketClient());}
     public SocketService(SocketClient transport){this.transport=Objects.requireNonNull(transport);}
     public SocketClient.AuthResult login(String phone,String password){return transport.login(phone,password);}
     public SocketClient.AuthResult register(String phone,String username,String name,String password){return transport.register(phone,username,name,password);}
-    public void logout(String token){transport.logout(token);}
+    public void logout(String token) throws IOException {transport.logout(token);}
     public List<Map<String,Object>> search(String token,String q)throws IOException{return transport.search(token,q);}
     public Map<String,Object> friendRequest(String token,long id)throws IOException{return transport.friendRequest(token,id);}
     public Map<String,Object> respond(String token,long id,boolean accept)throws IOException{return transport.respond(token,id,accept);}
@@ -27,5 +27,6 @@ public final class SocketService {
     public Map<String,Object> sendMessage(String token,long id,String body)throws IOException{return transport.sendMessage(token,id,body);}
     public Map<String,Object> uploadAttachment(String token,long id,String name,String mime,String data)throws IOException{return transport.uploadAttachment(token,id,name,mime,data);}
     public Map<String,Object> downloadAttachment(String token,long blobId)throws IOException{return transport.downloadAttachment(token,blobId);}
+    @Override public void close(){transport.close();}
     public SocketClient.EventConnection listenEvents(String token, Consumer<Map<String,Object>> onEvent, Consumer<Exception> onError){return transport.listenEvents(token,onEvent,onError);}
 }

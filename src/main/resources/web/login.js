@@ -30,6 +30,7 @@ function updateConversationSummary(count) {
 
 window.chatflowReady = function () {
   phone.focus();
+  window.chatflow.ready();
   form.addEventListener('submit', event => {
     event.preventDefault();
     if (submitButton.disabled) return;
@@ -49,3 +50,8 @@ window.chatflowReady = function () {
   alternate.addEventListener('click', () => window.chatflow.openRegistration());
   openMessenger.addEventListener('click', () => window.chatflow.openMessenger());
 };
+
+function welcomeFailed(message) {
+  document.getElementById('conversation-summary').textContent =
+    'Chargement des conversations impossible : ' + message;
+}

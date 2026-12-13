@@ -11,36 +11,52 @@ import com.chaflow.client.view.MessengerView;
 import java.io.IOException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 import javafx.application.Application;
 import javafx.application.Platform;
 import javafx.scene.Scene;
 import javafx.stage.Stage;
 
 public class ChaFlowApp extends Application {
-    private final SocketService socket = new SocketService();
-    private final AuthController authController = new AuthController(new AuthService(socket));
-    private final MessengerController messengerController = new MessengerController(new ChatService(socket));
-    private final ChatController chatController = new ChatController(new ChatService(socket));
-    private final ExecutorService io = Executors.newSingleThreadExecutor(action -> {
-        Thread thread = new Thread(action, "chatflow-network");
-        thread.setDaemon(true);
-        return thread;
-    });
-
+    private String serverHost;
+    private int serverPort;
+    private SocketService socket;
+    private AuthController authController;
+    private MessengerController messengerController;
+    private ChatController chatController;
+    private ExecutorService io;
     private Stage stage;
-    private SocketClient.AuthResult account;
+    private volatile SocketClient.AuthResult account;
+    private volatile boolean stopped;
+    private boolean signingOut;
     private LocalWebView authPage;
     private MessengerView messengerView;
+
+    private void newConnection() {
+        socket = new SocketService(new SocketClient(serverHost, serverPort));
+        authController = new AuthController(new AuthService(socket));
+        messengerController = new MessengerController(new ChatService(socket));
+        chatController = new ChatController(new ChatService(socket));
+        io = Executors.newSingleThreadExecutor(action -> {
+            Thread thread = new Thread(action, "chatflow-network");
+            thread.setDaemon(true);
+            return thread;
+        });
+    }
 
     @Override
     public void start(Stage stage) {
         this.stage = stage;
-        showAuth();
+        serverHost = System.getProperty("chaflow.host", "127.0.0.1");
+        serverPort = Integer.getInteger("chaflow.port", 5050);
+        newConnection();
+        showAuth("");
         stage.show();
     }
 
-    private void showAuth() {
-        showAuthPage("Connexion", new LocalWebView("login.html", new LoginActions()));
+    private void showAuth(String notice) {
+        showAuthPage("Connexion", new LocalWebView("login.html", new LoginActions(notice)));
     }
 
     private void showAuthPage(String title, LocalWebView page) {
@@ -52,31 +68,53 @@ public class ChaFlowApp extends Application {
         page.root().requestFocus();
     }
 
-    public final class LoginActions {
-        public void login(String phone, String password) {
-            LocalWebView page = authPage;
-            io.submit(() -> {
-                SocketClient.AuthResult result = authController.login(phone, password);
-                Platform.runLater(() -> {
-                    if (authPage != page) return;
-                    if (!result.successful()) {
-                        page.call("authFailed", loginError(result.message()));
-                        return;
-                    }
-
-                    account = result;
+    private void authenticate(Supplier<SocketClient.AuthResult> request, boolean registration) {
+        LocalWebView page = authPage;
+        MessengerController messenger = messengerController;
+        io.submit(() -> {
+            SocketClient.AuthResult result = request.get();
+            if (result.successful()) account = result;
+            if (stopped) return;
+            Platform.runLater(() -> {
+                if (stopped || authPage != page) return;
+                if (!result.successful()) {
+                    page.call(registration ? "registrationFailed" : "authFailed", authError(result.message()));
+                } else if (registration) {
+                    showMessenger();
+                } else {
                     page.call("authSucceeded", result.displayName());
                     page.call("updateConversationSummary", -1);
                     io.submit(() -> {
                         try {
-                            int count = messengerController.conversations(result.token()).size();
-                            Platform.runLater(() -> page.call("updateConversationSummary", count));
-                        } catch (IOException ignored) {
-                            // The welcome screen can still open the messenger after a preview failure.
+                            int count = messenger.conversations(result.token()).size();
+                            Platform.runLater(() -> {
+                                if (!stopped && authPage == page) page.call("updateConversationSummary", count);
+                            });
+                        } catch (IOException error) {
+                            Platform.runLater(() -> {
+                                if (!stopped && authPage == page) page.call("welcomeFailed", SocketClient.message(error));
+                            });
                         }
                     });
-                });
+                }
             });
+        });
+    }
+
+    public final class LoginActions {
+        private final String notice;
+
+        private LoginActions(String notice) {
+            this.notice = notice;
+        }
+
+        public void ready() {
+            if (!notice.isEmpty()) authPage.call("showError", notice);
+        }
+
+        public void login(String phone, String password) {
+            AuthController auth = authController;
+            authenticate(() -> auth.login(phone, password), false);
         }
 
         public void openRegistration() {
@@ -88,11 +126,12 @@ public class ChaFlowApp extends Application {
         }
     }
 
-    private static String loginError(String message) {
-        if ("Incorrect phone number or password.".equals(message)) {
-            return "Numéro de téléphone ou mot de passe incorrect.";
-        }
-        return message;
+    private static String authError(String message) {
+        return switch (message) {
+            case "Incorrect phone number or password." -> "Numéro de téléphone ou mot de passe incorrect.";
+            case "Phone number or username is already registered." -> "Ce numéro de téléphone ou ce pseudo est déjà utilisé.";
+            default -> message;
+        };
     }
 
     private void showRegistration() {
@@ -101,60 +140,82 @@ public class ChaFlowApp extends Application {
 
     public final class RegistrationActions {
         public void register(String phone, String username, String displayName, String password) {
-            LocalWebView page = authPage;
-            io.submit(() -> {
-                SocketClient.AuthResult result = authController.register(phone, username, displayName, password);
-                Platform.runLater(() -> {
-                    if (authPage != page) return;
-                    if (result.successful()) {
-                        account = result;
-                        showMessenger();
-                    } else {
-                        page.call("registrationFailed", registrationError(result.message()));
-                    }
-                });
-            });
+            AuthController auth = authController;
+            authenticate(() -> auth.register(phone, username, displayName, password), true);
         }
 
         public void openLogin() {
-            showAuth();
+            showAuth("");
         }
-    }
-
-    private static String registrationError(String message) {
-        return switch (message) {
-            case "Phone number or username is already registered." ->
-                    "Ce numéro de téléphone ou ce pseudo est déjà utilisé.";
-            default -> message;
-        };
     }
 
     private void showMessenger() {
         authPage.detach();
         authPage = null;
-        messengerView = new MessengerView(account, authController, messengerController, chatController, io, () -> {
-            account = null;
-            messengerView = null;
-            showAuth();
-        });
+        messengerView = new MessengerView(account, messengerController, chatController, io, this::signOut);
         stage.setTitle("ChatFlow — Messagerie");
         stage.setScene(new Scene(messengerView.root(), 1216, 680));
         stage.sizeToScene();
         stage.centerOnScreen();
     }
 
+    private void signOut() {
+        if (signingOut) return;
+        signingOut = true;
+        cleanup(true);
+    }
+
+    /** Cancels local work immediately, then closes sockets and logs out off the FX thread. */
+    private void cleanup(boolean returnToLogin) {
+        if (authPage != null) authPage.detach();
+        authPage = null;
+        Runnable closeEvents = messengerView == null ? () -> {} : messengerView.detach();
+        SocketService connection = socket;
+        ExecutorService pending = io;
+        pending.shutdownNow();
+        Thread cleanup = new Thread(() -> {
+            closeEvents.run();
+            connection.close();
+            try {
+                pending.awaitTermination(5, TimeUnit.SECONDS);
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+            }
+            SocketClient.AuthResult previous = account;
+            String failure = previous == null ? "" : releaseSession(previous);
+            if (!returnToLogin) {
+                if (!failure.isEmpty()) System.err.println(failure);
+                return;
+            }
+            Platform.runLater(() -> {
+                if (stopped) return;
+                account = null;
+                messengerView = null;
+                signingOut = false;
+                newConnection();
+                showAuth(failure);
+            });
+        }, "chatflow-disconnect");
+        // A non-daemon thread lets bounded server logout finish after the last window closes.
+        cleanup.setDaemon(false);
+        cleanup.start();
+    }
+
+    private String releaseSession(SocketClient.AuthResult previous) {
+        try (SocketService logout = new SocketService(new SocketClient(serverHost, serverPort))) {
+            logout.logout(previous.token());
+            return "";
+        } catch (IOException error) {
+            return "Connexion locale fermée. La déconnexion du serveur n’a pas pu être confirmée : "
+                    + SocketClient.message(error);
+        }
+    }
+
     @Override
     public void stop() {
-        if (authPage != null) authPage.detach();
-        SocketClient.AuthResult previous = account;
-        if (previous != null) {
-            Runnable closeEvents = messengerView != null ? messengerView.detach() : () -> {};
-            io.execute(() -> {
-                closeEvents.run();
-                authController.logout(previous.token());
-            });
-        }
-        io.shutdown();
+        if (stopped) return;
+        stopped = true;
+        if (!signingOut) cleanup(false);
     }
 
     public static void main(String[] args) { launch(args); }

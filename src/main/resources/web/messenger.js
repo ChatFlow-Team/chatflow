@@ -391,3 +391,9 @@ function refreshSearch() {
     window.chatflow.search(search.value.trim(), true);
   }
 }
+
+function liveConnectionFailed(message) {
+  const banner = byId('live-status');
+  banner.textContent = 'Réception en temps réel interrompue. Déconnectez-vous puis reconnectez-vous. ' + message;
+  banner.hidden = false;
+}

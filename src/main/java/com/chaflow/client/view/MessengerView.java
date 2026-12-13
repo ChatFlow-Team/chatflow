@@ -1,7 +1,6 @@
 package com.chaflow.client.view;
 
 import com.chaflow.client.SocketClient;
-import com.chaflow.client.controller.AuthController;
 import com.chaflow.client.controller.ChatController;
 import com.chaflow.client.controller.MessengerController;
 import com.fasterxml.jackson.core.json.JsonWriteFeature;
@@ -29,7 +28,6 @@ public final class MessengerView {
             .build();
 
     private final SocketClient.AuthResult account;
-    private final AuthController auth;
     private final MessengerController messenger;
     private final ChatController chat;
     private final ExecutorService io;
@@ -44,10 +42,9 @@ public final class MessengerView {
     private boolean ready;
     private boolean closed;
 
-    public MessengerView(SocketClient.AuthResult account, AuthController auth, MessengerController messenger,
+    public MessengerView(SocketClient.AuthResult account, MessengerController messenger,
                          ChatController chat, ExecutorService io, Runnable signedOut) {
         this.account = account;
-        this.auth = auth;
         this.messenger = messenger;
         this.chat = chat;
         this.io = io;
@@ -65,7 +62,7 @@ public final class MessengerView {
         page.call("showIdentity", Long.toString(account.userId()), account.displayName(), account.username());
         refresh();
         events = chat.listenEvents(account.token(), this::serverEvent,
-                error -> onUi(() -> status("Connexion en temps réel interrompue.")));
+                error -> onUi(() -> page.call("liveConnectionFailed", SocketClient.message(error))));
     }
 
     private void serverEvent(Map<String, Object> event) {
@@ -328,12 +325,7 @@ public final class MessengerView {
 
         public void logout() {
             if (closed) return;
-            Runnable closeEvents = detach();
-            io.submit(() -> {
-                closeEvents.run();
-                auth.logout(account.token());
-                Platform.runLater(signedOut);
-            });
+            signedOut.run();
         }
     }
 
@@ -359,7 +351,9 @@ public final class MessengerView {
     }
 
     private void run(Request request) {
+        if (closed) return;
         io.submit(() -> {
+            if (Thread.currentThread().isInterrupted()) return;
             try {
                 request.execute();
             } catch (Exception error) {
@@ -369,7 +363,7 @@ public final class MessengerView {
     }
 
     private static String errorMessage(Exception error) {
-        return Objects.requireNonNullElse(error.getMessage(), "La requête a échoué.");
+        return SocketClient.message(error);
     }
 
     private static String text(Map<String, Object> row, String key) {
