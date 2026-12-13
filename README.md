@@ -358,3 +358,34 @@ Utiliser `-Dchatflow.captures=/chemin/absolu` pour enregistrer les captures du t
 Les comptes fictifs `scrum53_*` et leurs messages restent dans la base locale
 pour revue. Les volumes Compose existants
 sont conservés.
+
+### SCRUM-105 — Erreurs des pièces jointes
+
+Les envois et téléchargements affichent les erreurs réseau, les fichiers absents
+ou endommagés et les refus d’accès. Les détails SQL restent dans les journaux du
+serveur. Les boutons sont réactivés après une erreur. Un envoi dont la confirmation
+est perdue est signalé comme **non confirmé** : consulter l’historique avant de
+réessayer, car le serveur peut avoir enregistré le fichier. Aucun renvoi automatique
+n’est effectué. La conversation destinataire est capturée avant la lecture du fichier.
+
+Un téléchargement est écrit dans un fichier temporaire `.chatflow-*.part` du dossier
+choisi, puis publié seulement après une écriture complète. Le remplacement d’un
+fichier existant utilise un déplacement atomique ; si le support ne le permet pas,
+l’enregistrement échoue sans modifier l’original et invite à choisir un autre dossier.
+Les fichiers incomplets sont nettoyés après échec. Une erreur de nettoyage ne masque
+pas la cause initiale ; côté client elle est également signalée à l’utilisateur.
+Le serveur supprime ses fichiers créés si la transaction échoue. Une trame TCP
+interrompue avant sa fin de ligne est refusée, même si son contenu partiel est valide.
+
+Tests du stockage, du protocole et des écritures locales, avec Docker disponible :
+
+```bash
+mvn -B -Dapi.version=1.44 -Dtest=AttachmentFilesTest,SocketFramesTest,AttachmentSocketIntegrationTest,PieceJointeDAOTest,SocketClientTest test
+```
+
+Le test JavaFX décrit ci-dessus vérifie aussi les types refusés, une réponse de
+téléchargement tronquée, un fichier introuvable, une confirmation d’envoi perdue
+et la reprise après erreur avec deux clients et le vrai serveur Compose. Les erreurs
+d’écriture locale sont injectées dans `AttachmentFilesTest` (écriture partielle,
+droits, dossier absent, publication et nettoyage impossibles) ; ces tests vérifient
+la conservation de l’original et l’absence de fichier final incomplet.

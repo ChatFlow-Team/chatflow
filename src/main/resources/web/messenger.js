@@ -8,6 +8,8 @@ const attachment = byId('attachment');
 const attach = byId('attach');
 const drafts = new Map();
 const pending = new Set();
+const downloading = new Set();
+let attachmentBusy = false;
 let accountId;
 let selectedId;
 let conversations = [];
@@ -196,7 +198,7 @@ function selectConversation(id, name, username, status) {
     selectedId = id;
     message.value = drafts.get(id) || '';
     message.disabled = false;
-    attach.disabled = false;
+    attach.disabled = attachmentBusy;
     send.disabled = pending.has(id);
     byId('messages').replaceChildren(element('p', 'text-center text-sm text-muted', 'Chargement…'));
   }
@@ -242,7 +244,15 @@ function showMessages(id, payload) {
       const file = entry.attachment;
       const download = element('button', 'break-all text-left text-sm font-semibold underline', '📎 ' + file.filename + ' · Télécharger');
       download.type = 'button';
-      download.addEventListener('click', () => window.chatflow.downloadAttachment(String(file.id)));
+      const blobId = String(file.id);
+      download.dataset.downloadId = blobId;
+      download.disabled = downloading.has(blobId);
+      download.addEventListener('click', () => {
+        if (downloading.has(blobId)) return;
+        downloading.add(blobId);
+        download.disabled = true;
+        window.chatflow.downloadAttachment(blobId);
+      });
       bubble.append(download);
       if (String(file.contentType || '').startsWith('image/') && Number(file.byteSize || 0) <= 4 * 1024 * 1024) {
         const preview = element('img', 'mt-2 max-h-56 max-w-full rounded-lg object-contain');
@@ -353,20 +363,27 @@ window.chatflowReady = function () {
   attach.addEventListener('click', () => attachment.click());
   attachment.addEventListener('change', () => {
     const file = attachment.files && attachment.files[0];
-    if (!file) return;
-    if (file.size > 12 * 1024 * 1024) {
-      showStatus('Fichier trop volumineux (maximum 12 Mo).');
+    if (!file || attachmentBusy || !selectedId) return;
+    const conversation = selectedId;
+    if (file.size === 0 || file.size > 12 * 1024 * 1024) {
+      showStatus('Choisissez un fichier de 1 octet à 12 Mo.');
       attachment.value = '';
       return;
     }
+    attachmentBusy = true;
+    attach.disabled = true;
     const reader = new FileReader();
     reader.onload = () => {
       const encoded = String(reader.result).split(',', 2)[1] || '';
-      window.chatflow.upload(file.name, file.type || 'application/octet-stream', encoded);
-      attachment.value = '';
+      window.chatflow.upload(conversation, file.name, file.type || 'application/octet-stream', encoded);
     };
-    reader.onerror = () => showStatus('Impossible de lire ce fichier.');
-    reader.readAsDataURL(file);
+    reader.onerror = () => attachmentFinished('Impossible de lire ce fichier. Vérifiez son existence et vos droits d’accès.');
+    reader.onabort = () => attachmentFinished('Lecture du fichier annulée.');
+    try {
+      reader.readAsDataURL(file);
+    } catch (error) {
+      attachmentFinished('Impossible de lire ce fichier. Vérifiez son existence et vos droits d’accès.');
+    }
   });
   byId('logout').addEventListener('click', () => {
     byId('logout').disabled = true;
@@ -396,4 +413,19 @@ function liveConnectionFailed(message) {
   const banner = byId('live-status');
   banner.textContent = 'Réception en temps réel interrompue. Déconnectez-vous puis reconnectez-vous. ' + message;
   banner.hidden = false;
+}
+
+function attachmentFinished(message) {
+  attachmentBusy = false;
+  attach.disabled = !selectedId;
+  attachment.value = '';
+  showStatus(message);
+}
+
+function attachmentDownloadFinished(blobId, message) {
+  downloading.delete(blobId);
+  document.querySelectorAll('button[data-download-id]').forEach(button => {
+    if (button.dataset.downloadId === blobId) button.disabled = false;
+  });
+  showStatus(message);
 }

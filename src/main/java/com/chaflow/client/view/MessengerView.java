@@ -1,6 +1,7 @@
 package com.chaflow.client.view;
 
 import com.chaflow.client.SocketClient;
+import com.chaflow.shared.AttachmentFiles;
 import com.chaflow.client.controller.ChatController;
 import com.chaflow.client.controller.MessengerController;
 import com.fasterxml.jackson.core.json.JsonWriteFeature;
@@ -17,7 +18,10 @@ import javafx.scene.web.WebView;
 import javafx.stage.FileChooser;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
+import java.nio.file.AccessDeniedException;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.NoSuchFileException;
 import java.util.Base64;
 import java.util.Locale;
 
@@ -234,22 +238,24 @@ public final class MessengerView {
             });
         }
 
-        public void upload(String filename, String contentType, String base64Data) {
-            long id = selectedId;
-            if (id < 0) { status("Sélectionnez une conversation."); return; }
-            if (base64Data == null || base64Data.length() > 17_000_000) {
-                status("Fichier trop volumineux (maximum 12 Mo)."); return;
-            }
-            status("Envoi du fichier…");
+        public void upload(String conversationId, String filename, String contentType, String base64Data) {
+            status("Envoi de « " + filename + " »…");
             run(() -> {
                 try {
+                    long id = Long.parseLong(conversationId);
+                    if (id <= 0) throw new IllegalArgumentException("Sélectionnez une conversation.");
+                    if (base64Data == null || base64Data.length() > 17_000_000) {
+                        throw new IllegalArgumentException("Fichier trop volumineux (maximum 12 Mo).");
+                    }
                     chat.uploadAttachment(account.token(), id, filename, contentType, base64Data);
                     onUi(() -> {
-                        status("Fichier envoyé.");
+                        page.call("attachmentFinished", "Fichier envoyé : " + filename);
                         if (selectedId == id) loadHistory(); else refreshConversations();
                     });
-                } catch (IOException error) {
-                    onUi(() -> status(errorMessage(error)));
+                } catch (Exception error) {
+                    String prefix = error instanceof IOException && !(error instanceof SocketClient.ServerException)
+                            ? "Envoi non confirmé. Vérifiez l’historique avant de réessayer. " : "Envoi refusé : ";
+                    onUi(() -> page.call("attachmentFinished", prefix + transferError(error)));
                 }
             });
         }
@@ -263,62 +269,28 @@ public final class MessengerView {
                     String data = Objects.toString(result.get("data"), "");
                     onUi(() -> page.call("showAttachmentPreview", blobId, mime, data));
                 } catch (Exception error) {
-                    onUi(() -> status(errorMessage(error)));
+                    onUi(() -> status("Aperçu indisponible : " + transferError(error)));
                 }
             });
         }
 
         public void downloadAttachment(String blobId) {
+            status("Téléchargement de la pièce jointe…");
             run(() -> {
                 try {
                     Map<String,Object> result = chat.downloadAttachment(account.token(), Long.parseLong(blobId));
                     byte[] bytes = Base64.getDecoder().decode(Objects.toString(result.get("data"), ""));
                     String filename = Path.of(Objects.toString(result.get("filename"), "fichier")
                             .replace('\\', '/')).getFileName().toString();
-                    int dot = filename.lastIndexOf('.');
-                    String extension = dot > 0 && dot < filename.length() - 1 ? filename.substring(dot) : "";
                     onUi(() -> {
-                        FileChooser chooser = new FileChooser();
-                        chooser.setTitle("Enregistrer la pièce jointe");
-                        chooser.setInitialFileName(filename);
-                        if (!extension.isEmpty()) {
-                            chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter(
-                                    "Fichiers " + extension, "*" + extension));
+                        try {
+                            chooseDownload(blobId, filename, bytes);
+                        } catch (RuntimeException error) {
+                            downloadFinished(blobId, "Impossible d’ouvrir la fenêtre d’enregistrement. Réessayez.");
                         }
-                        java.io.File destination = chooser.showSaveDialog(page.root().getScene() == null
-                                ? null : page.root().getScene().getWindow());
-                        if (destination == null) return;
-                        String chosenName = destination.getName();
-                        Path target = !extension.isEmpty()
-                                && !chosenName.toLowerCase(Locale.ROOT).endsWith(extension.toLowerCase(Locale.ROOT))
-                                ? destination.toPath().resolveSibling(chosenName + extension) : destination.toPath();
-                        run(() -> {
-                            boolean exists = Files.exists(target);
-                            onUi(() -> {
-                                if (exists) {
-                                    Alert confirmation = new Alert(Alert.AlertType.CONFIRMATION,
-                                            "Le fichier « " + target.getFileName() + " » existe déjà. Le remplacer ?",
-                                            ButtonType.YES, ButtonType.CANCEL);
-                                    confirmation.setTitle("Confirmer le remplacement");
-                                    confirmation.setHeaderText(null);
-                                    if (page.root().getScene() != null) {
-                                        confirmation.initOwner(page.root().getScene().getWindow());
-                                    }
-                                    if (confirmation.showAndWait().orElse(ButtonType.CANCEL) != ButtonType.YES) return;
-                                }
-                                run(() -> {
-                                    if (exists) {
-                                        Files.write(target, bytes);
-                                    } else {
-                                        Files.write(target, bytes, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
-                                    }
-                                    onUi(() -> status("Fichier enregistré : " + target.getFileName()));
-                                });
-                            });
-                        });
                     });
                 } catch (Exception error) {
-                    onUi(() -> status(errorMessage(error)));
+                    onUi(() -> downloadFinished(blobId, "Téléchargement impossible : " + transferError(error)));
                 }
             });
         }
@@ -327,6 +299,78 @@ public final class MessengerView {
             if (closed) return;
             signedOut.run();
         }
+    }
+
+    private void chooseDownload(String blobId, String filename, byte[] bytes) {
+        int dot = filename.lastIndexOf('.');
+        String extension = dot > 0 && dot < filename.length() - 1 ? filename.substring(dot) : "";
+        FileChooser chooser = new FileChooser();
+        chooser.setTitle("Enregistrer la pièce jointe");
+        chooser.setInitialFileName(filename);
+        if (!extension.isEmpty()) {
+            chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter("Fichiers " + extension, "*" + extension));
+        }
+        java.io.File destination = chooser.showSaveDialog(page.root().getScene() == null
+                ? null : page.root().getScene().getWindow());
+        if (destination == null) {
+            downloadFinished(blobId, "Téléchargement annulé.");
+            return;
+        }
+        Path target = !extension.isEmpty()
+                && !destination.getName().toLowerCase(Locale.ROOT).endsWith(extension.toLowerCase(Locale.ROOT))
+                ? destination.toPath().resolveSibling(destination.getName() + extension) : destination.toPath();
+        run(() -> {
+            boolean exists = Files.exists(target);
+            onUi(() -> {
+                if (exists) {
+                    Alert confirmation = new Alert(Alert.AlertType.CONFIRMATION,
+                            "Le fichier « " + target.getFileName() + " » existe déjà. Le remplacer ?",
+                            ButtonType.YES, ButtonType.CANCEL);
+                    confirmation.setTitle("Confirmer le remplacement");
+                    confirmation.setHeaderText(null);
+                    if (page.root().getScene() != null) confirmation.initOwner(page.root().getScene().getWindow());
+                    if (confirmation.showAndWait().orElse(ButtonType.CANCEL) != ButtonType.YES) {
+                        downloadFinished(blobId, "Enregistrement annulé.");
+                        return;
+                    }
+                }
+                saveDownload(blobId, target, bytes, exists);
+            });
+        });
+    }
+
+    private void saveDownload(String blobId, Path target, byte[] bytes, boolean replace) {
+        run(() -> {
+            try {
+                AttachmentFiles.save(target, bytes, replace);
+                onUi(() -> downloadFinished(blobId, "Fichier enregistré : " + target.getFileName()));
+            } catch (Exception error) {
+                error.printStackTrace();
+                String cleanup = error.getSuppressed().length > 0
+                        ? " Un fichier temporaire n’a pas pu être nettoyé dans le dossier choisi." : "";
+                onUi(() -> downloadFinished(blobId, localFileError(error) + cleanup));
+            }
+        });
+    }
+
+    private void downloadFinished(String blobId, String message) {
+        page.call("attachmentDownloadFinished", blobId, message);
+    }
+
+    private static String transferError(Exception error) {
+        if (error instanceof java.net.SocketTimeoutException) return "Le serveur ne répond pas dans le délai prévu.";
+        if (error instanceof java.net.ConnectException) return "Impossible de joindre le serveur.";
+        if (error instanceof java.net.SocketException) return "La connexion a été interrompue.";
+        if ("Server closed the connection.".equals(error.getMessage())) return "Le serveur a fermé la connexion.";
+        return errorMessage(error);
+    }
+
+    private static String localFileError(Exception error) {
+        if (error instanceof AccessDeniedException || error instanceof SecurityException) return "Enregistrement impossible : accès refusé au dossier choisi.";
+        if (error instanceof NoSuchFileException) return "Enregistrement impossible : le dossier choisi est introuvable.";
+        if (error instanceof FileAlreadyExistsException) return "Le fichier existe déjà. Choisissez un autre nom ou confirmez son remplacement.";
+        if (error instanceof AtomicMoveNotSupportedException) return "Remplacement impossible sur ce support. Choisissez un autre dossier.";
+        return "Enregistrement impossible. Vérifiez les droits et l’espace disque du dossier choisi.";
     }
 
     /** Stops delivering UI updates and returns the socket cleanup for a background thread. */
