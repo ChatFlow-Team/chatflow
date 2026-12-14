@@ -133,26 +133,27 @@ public final class StorageService {
         String key, filename, mime, checksum;
         long expectedSize;
         // SCRUM-122 - Diyae Fanoui : recherche des métadonnées par blobId avec contrôle d'accès.
-        try (Connection c=dataSource.getConnection(); PreparedStatement p=c.prepareStatement("""
-            SELECT b.key,b.filename,b.content_type,b.byte_size,b.checksum
-            FROM chatflow.active_storage_blobs b
-            JOIN chatflow.active_storage_attachments a ON a.blob_id=b.id
-            JOIN chatflow.message m ON m.id_message=a.record_id
-            JOIN chatflow.participant pm ON pm.id_conversation=m.id_conversation
-            WHERE b.id=? AND a.record_type='Message' AND pm.id_utilisateur=? AND pm.date_sortie IS NULL AND m.supprime_le IS NULL
-            LIMIT 1
-            """)) {
-            p.setLong(1,blobId); p.setLong(2,userId);
-            try(ResultSet r=p.executeQuery()) {
-                if(!r.next()) throw new IllegalArgumentException("File not found or access denied.");
-                key=r.getString(1); filename=r.getString(2); mime=r.getString(3);
-                expectedSize=r.getLong(4); checksum=r.getString(5);
-            }
+        try (Connection c=dataSource.getConnection()) {
+            Map<String, Object> blob = pieceJointeDAO
+                    .findById(c, blobId, userId)
+                    .orElseThrow(() -> new IllegalArgumentException(
+                            "Pièce jointe introuvable ou accès non autorisé."
+                    ));
+            key = (String) blob.get("key");
+            filename = (String) blob.get("filename");
+            mime = (String) blob.get("contentType");
+            expectedSize = (Long) blob.get("byteSize");
+            checksum = (String) blob.get("checksum");
         }
         Path stored = pathFor(key);
-        if (!Files.isRegularFile(stored))
-            throw new IllegalArgumentException("File is no longer available on the server.");
-        byte[] data = Files.readAllBytes(stored);
+        byte[] data;
+        try {
+            data = Files.readAllBytes(stored);
+        } catch (NoSuchFileException e) {
+            throw new AttachmentException("Le fichier demandé est introuvable sur le serveur.", e);
+        } catch (AccessDeniedException e) {
+            throw new AttachmentException("Le serveur ne peut pas lire ce fichier : accès refusé.", e);
+        }
         if (data.length != expectedSize || !MessageDigest.isEqual(
                 checksum.getBytes(java.nio.charset.StandardCharsets.US_ASCII),
                 sha256(data).getBytes(java.nio.charset.StandardCharsets.US_ASCII))) {
