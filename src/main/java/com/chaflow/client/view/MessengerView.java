@@ -274,17 +274,16 @@ public final class MessengerView {
             });
         }
 
-        public void downloadAttachment(String blobId) {
-            status("Téléchargement de la pièce jointe…");
+        public void downloadAttachment(String blobId, String filename) {
             run(() -> {
                 try {
                     Map<String,Object> result = chat.downloadAttachment(account.token(), Long.parseLong(blobId));
                     byte[] bytes = Base64.getDecoder().decode(Objects.toString(result.get("data"), ""));
-                    String filename = Path.of(Objects.toString(result.get("filename"), "fichier")
+                    String downloadFilename = Path.of(Objects.toString(result.get("filename"), filename)
                             .replace('\\', '/')).getFileName().toString();
                     onUi(() -> {
                         try {
-                            chooseDownload(blobId, filename, bytes);
+                            chooseDownload(blobId, downloadFilename, bytes);
                         } catch (RuntimeException error) {
                             downloadFinished(blobId, "Impossible d’ouvrir la fenêtre d’enregistrement. Réessayez.");
                         }
