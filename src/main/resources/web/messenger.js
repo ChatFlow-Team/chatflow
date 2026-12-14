@@ -8,11 +8,11 @@ const attachment = byId('attachment');
 const attach = byId('attach');
 const drafts = new Map();
 const pending = new Set();
-const downloading = new Set();
-let attachmentBusy = false;
 let accountId;
 let selectedId;
 let conversations = [];
+let imageLightbox;
+let imageLightboxImage;
 
 // Conserver un seul contexte audio
 let audioContext = null;
@@ -94,6 +94,46 @@ function element(tag, classes, text) {
   if (classes) node.className = classes;
   if (text != null) node.textContent = text;
   return node;
+}
+
+function downloadIcon() {
+  const namespace = 'http://www.w3.org/2000/svg';
+  const icon = document.createElementNS(namespace, 'svg');
+  icon.setAttribute('viewBox', '0 0 24 24');
+  icon.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS(namespace, 'path');
+  path.setAttribute('d', 'M12 3v12m0 0 5-5m-5 5-5-5M5 19h14');
+  path.setAttribute('fill', 'none');
+  path.setAttribute('stroke', 'currentColor');
+  path.setAttribute('stroke-width', '2');
+  path.setAttribute('stroke-linecap', 'round');
+  path.setAttribute('stroke-linejoin', 'round');
+  icon.append(path);
+  return icon;
+}
+
+function showImagePreview(preview) {
+  if (!imageLightbox) {
+    imageLightbox = element('dialog', 'image-lightbox');
+    imageLightbox.setAttribute('aria-label', 'Aperçu de l’image');
+    imageLightboxImage = element('img', 'image-lightbox-image');
+    const close = element('button', 'image-lightbox-close', '×');
+    close.type = 'button';
+    close.setAttribute('aria-label', 'Fermer l’aperçu');
+    imageLightbox.append(close, imageLightboxImage);
+    close.addEventListener('click', () => imageLightbox.close());
+    imageLightbox.addEventListener('click', event => {
+      if (event.target === imageLightbox) imageLightbox.close();
+    });
+    imageLightbox.addEventListener('close', () => {
+      imageLightboxImage.removeAttribute('src');
+    });
+    document.body.append(imageLightbox);
+  }
+
+  imageLightboxImage.src = preview.src;
+  imageLightboxImage.alt = preview.alt;
+  imageLightbox.showModal();
 }
 
 function initials(name) {
@@ -198,7 +238,7 @@ function selectConversation(id, name, username, status) {
     selectedId = id;
     message.value = drafts.get(id) || '';
     message.disabled = false;
-    attach.disabled = attachmentBusy;
+    attach.disabled = false;
     send.disabled = pending.has(id);
     byId('messages').replaceChildren(element('p', 'text-center text-sm text-muted', 'Chargement…'));
   }
@@ -240,32 +280,44 @@ function showMessages(id, payload) {
       line.append(avatar);
     }
     const bubble = element('div', mine ? 'message-bubble message-sent' : 'message-bubble');
+    let sideAction = null;
     if (entry.attachment) {
       const file = entry.attachment;
-      const download = element('button', 'break-all text-left text-sm font-semibold underline', '📎 ' + file.filename + ' · Télécharger');
+      const isImage = String(file.contentType || '').startsWith('image/')
+        && Number(file.byteSize || 0) <= 4 * 1024 * 1024;
+
+      const download = element('button', isImage ? 'attachment-download-overlay' : 'attachment-download');
       download.type = 'button';
-      const blobId = String(file.id);
-      download.dataset.downloadId = blobId;
-      download.disabled = downloading.has(blobId);
-      download.addEventListener('click', () => {
-        if (downloading.has(blobId)) return;
-        downloading.add(blobId);
-        download.disabled = true;
-        window.chatflow.downloadAttachment(blobId);
-      });
-      bubble.append(download);
-      if (String(file.contentType || '').startsWith('image/') && Number(file.byteSize || 0) <= 4 * 1024 * 1024) {
-        const preview = element('img', 'mt-2 max-h-56 max-w-full rounded-lg object-contain');
+      download.setAttribute('aria-label', 'Télécharger ' + file.filename);
+      download.title = 'Télécharger ' + file.filename;
+      download.append(downloadIcon());
+      download.addEventListener('click', () => window.chatflow.downloadAttachment(String(file.id), file.filename));
+
+      if (isImage) {
+        const frame = element('div', 'message-image-frame');
+        const previewButton = element('button', 'message-image-button');
+        previewButton.type = 'button';
+        previewButton.setAttribute('aria-label', 'Afficher l’image en grand : ' + file.filename);
+        const preview = element('img', 'message-image-preview');
         preview.dataset.attachmentId = String(file.id);
         preview.alt = file.filename;
-        bubble.append(preview);
+        previewButton.append(preview);
+        previewButton.addEventListener('click', () => showImagePreview(preview));
+        frame.append(previewButton, download);
+        bubble.append(frame);
         window.chatflow.previewAttachment(String(file.id));
+      } else {
+        const name = element('span', 'block max-w-[240px] truncate text-sm font-semibold', file.filename);
+        name.title = file.filename;
+        bubble.append(name);
+        sideAction = download;
       }
     } else {
       bubble.append(element('p', 'whitespace-pre-wrap', entry.content || ''));
     }
     bubble.append(element('p', mine ? 'text-[10px] text-white' : 'text-[10px] text-muted', timeLabel(date)));
     line.append(bubble);
+    if (sideAction) line.append(sideAction);
     list.append(line);
   }
   history.scrollTop = atBottom ? history.scrollHeight : previousTop;
@@ -363,27 +415,20 @@ window.chatflowReady = function () {
   attach.addEventListener('click', () => attachment.click());
   attachment.addEventListener('change', () => {
     const file = attachment.files && attachment.files[0];
-    if (!file || attachmentBusy || !selectedId) return;
-    const conversation = selectedId;
-    if (file.size === 0 || file.size > 12 * 1024 * 1024) {
-      showStatus('Choisissez un fichier de 1 octet à 12 Mo.');
+    if (!file) return;
+    if (file.size > 12 * 1024 * 1024) {
+      showStatus('Fichier trop volumineux (maximum 12 Mo).');
       attachment.value = '';
       return;
     }
-    attachmentBusy = true;
-    attach.disabled = true;
     const reader = new FileReader();
     reader.onload = () => {
       const encoded = String(reader.result).split(',', 2)[1] || '';
-      window.chatflow.upload(conversation, file.name, file.type || 'application/octet-stream', encoded);
+      window.chatflow.upload(file.name, file.type || 'application/octet-stream', encoded);
+      attachment.value = '';
     };
-    reader.onerror = () => attachmentFinished('Impossible de lire ce fichier. Vérifiez son existence et vos droits d’accès.');
-    reader.onabort = () => attachmentFinished('Lecture du fichier annulée.');
-    try {
-      reader.readAsDataURL(file);
-    } catch (error) {
-      attachmentFinished('Impossible de lire ce fichier. Vérifiez son existence et vos droits d’accès.');
-    }
+    reader.onerror = () => showStatus('Impossible de lire ce fichier.');
+    reader.readAsDataURL(file);
   });
   byId('logout').addEventListener('click', () => {
     byId('logout').disabled = true;
@@ -407,25 +452,4 @@ function refreshSearch() {
   if (!byId('people').hidden && search.value.trim().length >= 2) {
     window.chatflow.search(search.value.trim(), true);
   }
-}
-
-function liveConnectionFailed(message) {
-  const banner = byId('live-status');
-  banner.textContent = 'Réception en temps réel interrompue. Déconnectez-vous puis reconnectez-vous. ' + message;
-  banner.hidden = false;
-}
-
-function attachmentFinished(message) {
-  attachmentBusy = false;
-  attach.disabled = !selectedId;
-  attachment.value = '';
-  showStatus(message);
-}
-
-function attachmentDownloadFinished(blobId, message) {
-  downloading.delete(blobId);
-  document.querySelectorAll('button[data-download-id]').forEach(button => {
-    if (button.dataset.downloadId === blobId) button.disabled = false;
-  });
-  showStatus(message);
 }
