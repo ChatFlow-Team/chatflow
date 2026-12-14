@@ -1,3 +1,4 @@
+
 'use strict';
 
 const byId = id => document.getElementById(id);
@@ -6,10 +7,13 @@ const message = byId('message');
 const send = byId('send');
 const attachment = byId('attachment');
 const attach = byId('attach');
+
 const drafts = new Map();
 const pending = new Set();
 const downloading = new Set();
+
 let attachmentBusy = false;
+let failedAttachment = null;
 let accountId;
 let selectedId;
 let conversations = [];
@@ -18,6 +22,18 @@ let imageLightboxImage;
 
 // Conserver un seul contexte audio
 let audioContext = null;
+
+// Configuration des pièces jointes
+const MAX_ATTACHMENT_SIZE = 12 * 1024 * 1024;
+
+const ALLOWED_EXTENSIONS = [
+  'png', 'jpg', 'jpeg', 'gif', 'webp',
+  'pdf', 'doc', 'docx', 'txt'
+];
+
+// --------------------------------------------------
+// SON D'ENVOI
+// --------------------------------------------------
 
 function playSendSound() {
   try {
@@ -93,8 +109,10 @@ function playSendSound() {
 
 function element(tag, classes, text) {
   const node = document.createElement(tag);
+
   if (classes) node.className = classes;
   if (text != null) node.textContent = text;
+
   return node;
 }
 
@@ -140,23 +158,92 @@ function showImagePreview(preview) {
 
 function initials(name) {
   return name.trim().split(/\s+/).slice(0, 2)
-    .map(word => Array.from(word)[0] || '').join('').toLocaleUpperCase('fr') || '?';
+      .map(word => Array.from(word)[0] || '')
+      .join('')
+      .toLocaleUpperCase('fr') || '?';
 }
 
 function conversationName(conversation) {
   return conversation.displayName || 'Conversation n° ' + conversation.id;
 }
 
+// --------------------------------------------------
+// IDENTITE
+// --------------------------------------------------
+
 function showIdentity(id, name, username) {
   accountId = id;
+
   byId('account-avatar').textContent = initials(name);
   byId('account-name').textContent = name;
   byId('account-detail').textContent = 'Connecté · @' + username;
 }
 
-function showStatus(message) {
-  byId('status').textContent = message;
-  byId('status').hidden = !message;
+// --------------------------------------------------
+// NOTIFICATIONS
+// --------------------------------------------------
+
+function showStatus(message, type = 'info', showRetry = false) {
+  const status = byId('status');
+
+  status.replaceChildren();
+  status.hidden = !message;
+
+  status.classList.add('notification');
+  status.classList.remove(
+      'notification-success',
+      'notification-error',
+      'notification-info'
+  );
+
+  if (!message) return;
+
+  status.classList.add(`notification-${type}`);
+
+  const icon = element(
+      'span',
+      'notification-icon',
+      type === 'success' ? '✓' :
+          type === 'error' ? '✕' : 'ℹ'
+  );
+
+  const text = element(
+      'span',
+      'notification-text',
+      message
+  );
+
+  status.append(icon, text);
+
+  // Bouton Réessayer
+  if (showRetry && failedAttachment) {
+    const retry = element(
+        'button',
+        'notification-retry',
+        'Réessayer'
+    );
+
+    retry.type = 'button';
+    retry.addEventListener('click', retryAttachment);
+
+    status.append(retry);
+  }
+
+  // Bouton fermer
+  const close = element(
+      'button',
+      'notification-close',
+      '×'
+  );
+
+  close.type = 'button';
+  close.setAttribute('aria-label', 'Fermer la notification');
+
+  close.addEventListener('click', () => {
+    status.hidden = true;
+  });
+
+  status.append(close);
 }
 
 function dateKey(date) {
@@ -165,22 +252,46 @@ function dateKey(date) {
 
 function dayLabel(date) {
   const today = new Date();
-  if (dateKey(date) === dateKey(today)) return 'Aujourd’hui';
+
+  if (dateKey(date) === dateKey(today)) {
+    return 'Aujourd’hui';
+  }
+
   today.setDate(today.getDate() - 1);
-  if (dateKey(date) === dateKey(today)) return 'Hier';
-  return date.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', year: 'numeric' });
+
+  if (dateKey(date) === dateKey(today)) {
+    return 'Hier';
+  }
+
+  return date.toLocaleDateString('fr-FR', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric'
+  });
 }
 
 function timeLabel(date) {
-  return date.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+  return date.toLocaleTimeString('fr-FR', {
+    hour: '2-digit',
+    minute: '2-digit'
+  });
 }
+
+// --------------------------------------------------
+// CONVERSATIONS
+// --------------------------------------------------
 
 function renderConversations() {
   const list = byId('conversations');
   const focusedId = document.activeElement.dataset.conversation;
+
   list.textContent = '';
+
   if (!conversations.length) {
-    list.append(element('li', 'text-sm text-muted', 'Aucune conversation pour le moment.'));
+    list.append(
+        element('li', 'text-sm text-muted',
+            'Aucune conversation pour le moment.')
+    );
     return;
   }
 
@@ -188,65 +299,152 @@ function renderConversations() {
     const active = conversation.id === selectedId;
     const name = conversationName(conversation);
     const date = new Date(conversation.lastActivity);
+
     const row = element('li');
     const button = element('button', 'conversation-row');
+
     button.type = 'button';
     button.dataset.conversation = conversation.id;
-    if (active) button.setAttribute('aria-current', 'true');
-    button.addEventListener('click', () => window.chatflow.select(conversation.id));
+
+    if (active) {
+      button.setAttribute('aria-current', 'true');
+    }
+
+    button.addEventListener('click', () =>
+        window.chatflow.select(conversation.id)
+    );
 
     const description = element('span', 'min-w-0 flex-1');
+
     description.append(
-      element('span', 'block truncate text-[13px] font-semibold', name),
-      element('span', 'block truncate text-[11px] text-muted', conversation.lastMessage || 'Démarrer la discussion')
+        element('span',
+            'block truncate text-[13px] font-semibold',
+            name
+        ),
+        element('span',
+            'block truncate text-[11px] text-muted',
+            conversation.lastMessage || 'Démarrer la discussion'
+        )
     );
-    const metadata = element('span', 'flex shrink-0 flex-col items-end gap-0.5 text-[10px] text-muted');
+
+    const metadata = element(
+        'span',
+        'flex shrink-0 flex-col items-end gap-0.5 text-[10px] text-muted'
+    );
+
     if (conversation.lastActivity) {
-      metadata.append(element('span', '', dateKey(date) === dateKey(new Date()) ? timeLabel(date) : dayLabel(date)));
+      metadata.append(
+          element(
+              'span',
+              '',
+              dateKey(date) === dateKey(new Date())
+                  ? timeLabel(date)
+                  : dayLabel(date)
+          )
+      );
     }
+
     if (!active && Number(conversation.unreadCount) > 0) {
-      const badge = element('span', 'rounded-full bg-action px-1.5 text-white', conversation.unreadCount);
-      badge.setAttribute('aria-label', conversation.unreadCount + ' messages non lus');
+      const badge = element(
+          'span',
+          'rounded-full bg-action px-1.5 text-white',
+          conversation.unreadCount
+      );
+
+      badge.setAttribute(
+          'aria-label',
+          conversation.unreadCount + ' messages non lus'
+      );
+
       metadata.append(badge);
     }
-    button.append(element('span', 'avatar conversation-avatar h-[34px] w-[34px]', initials(name)), description, metadata);
+
+    button.append(
+        element(
+            'span',
+            'avatar conversation-avatar h-[34px] w-[34px]',
+            initials(name)
+        ),
+        description,
+        metadata
+    );
+
     row.append(button);
     list.append(row);
-    if (focusedId === conversation.id) button.focus();
+
+    if (focusedId === String(conversation.id)) {
+      button.focus();
+    }
   }
 }
 
 function updateConversations(payload) {
   conversations = JSON.parse(payload);
-  const current = conversations.find(conversation => conversation.id === selectedId);
-  if (current) showContact(conversationName(current), current.username, current.status);
+
+  const current = conversations.find(
+      conversation => conversation.id === selectedId
+  );
+
+  if (current) {
+    showContact(
+        conversationName(current),
+        current.username,
+        current.status
+    );
+  }
+
   renderConversations();
 }
 
 function showContact(name, username, status) {
   const avatar = byId('contact-avatar');
   const detail = byId('contact-detail');
+
   avatar.hidden = false;
   avatar.textContent = initials(name);
+
   byId('contact-name').textContent = name;
-  detail.classList.toggle('text-success', status === 'EN_LIGNE');
-  detail.textContent = status === 'EN_LIGNE' ? '●  En ligne' :
-    status === 'HORS_LIGNE' ? 'Hors ligne' : username ? '@' + username : '';
+
+  detail.classList.toggle(
+      'text-success',
+      status === 'EN_LIGNE'
+  );
+
+  detail.textContent =
+      status === 'EN_LIGNE' ? '●  En ligne' :
+          status === 'HORS_LIGNE' ? 'Hors ligne' :
+              username ? '@' + username : '';
 }
 
 function selectConversation(id, name, username, status) {
   if (selectedId !== id) {
-    if (selectedId) drafts.set(selectedId, message.value);
+    if (selectedId) {
+      drafts.set(selectedId, message.value);
+    }
+
     selectedId = id;
+
     message.value = drafts.get(id) || '';
     message.disabled = false;
     attach.disabled = attachmentBusy;
     send.disabled = pending.has(id);
-    byId('messages').replaceChildren(element('p', 'text-center text-sm text-muted', 'Chargement…'));
+
+    byId('messages').replaceChildren(
+        element(
+            'p',
+            'text-center text-sm text-muted',
+            'Chargement…'
+        )
+    );
   }
+
   showContact(name, username, status);
   renderConversations();
 }
+
+// --------------------------------------------------
+// AFFICHAGE DES MESSAGES
+// --------------------------------------------------
 
 function showMessages(id, payload) {
   if (id !== selectedId) return;
@@ -257,32 +455,63 @@ function showMessages(id, payload) {
   const history = byId('history');
   const list = byId('messages');
   const previousHeight = history.scrollHeight;
-  const atBottom = previousHeight - history.scrollTop - history.clientHeight < 40;
+
+  const atBottom =
+      previousHeight - history.scrollTop - history.clientHeight < 40;
+
   const previousTop = history.scrollTop;
+
   list.textContent = '';
+
   if (!rows.length) {
-    list.append(element('p', 'text-center text-sm text-muted', 'Aucun message pour le moment.'));
+    list.append(
+        element(
+            'p',
+            'text-center text-sm text-muted',
+            'Aucun message pour le moment.'
+        )
+    );
     return;
   }
 
   let previousDay;
+
   for (const entry of rows) {
     const mine = entry.senderId === accountId;
     const date = new Date(entry.sentAt);
     const day = dateKey(date);
+
     if (day !== previousDay) {
-      list.append(element('p', 'text-center text-[11px] font-semibold text-muted', dayLabel(date)));
+      list.append(
+          element(
+              'p',
+              'text-center text-[11px] font-semibold text-muted',
+              dayLabel(date)
+          )
+      );
+
       previousDay = day;
     }
 
     const line = element('div', mine ? 'message-line justify-end' : 'message-line');
     if (!mine) {
-      const avatar = element('span', 'avatar h-[25px] w-[25px] text-xs', initials(entry.displayName || entry.username));
+      const avatar = element(
+          'span',
+          'avatar h-[25px] w-[25px] text-xs',
+          initials(entry.displayName || entry.username)
+      );
+
       avatar.title = entry.displayName || entry.username;
       line.append(avatar);
     }
     const bubble = element('div', mine ? 'message-bubble message-sent' : 'message-bubble');
     let sideAction = null;
+
+    const bubble = element(
+        'div',
+        mine ? 'message-bubble message-sent' : 'message-bubble'
+    );
+
     if (entry.attachment) {
       const file = entry.attachment;
       const isImage = String(file.contentType || '').startsWith('image/')
@@ -308,69 +537,145 @@ function showMessages(id, payload) {
         frame.append(previewButton, download);
         bubble.append(frame);
         window.chatflow.previewAttachment(String(file.id));
-      } else {
-        const name = element('span', 'block max-w-[240px] truncate text-sm font-semibold', file.filename);
-        name.title = file.filename;
-        bubble.append(name);
-        sideAction = download;
       }
+
     } else {
-      bubble.append(element('p', 'whitespace-pre-wrap', entry.content || ''));
+      bubble.append(
+          element(
+              'p',
+              'whitespace-pre-wrap',
+              entry.content || ''
+          )
+      );
     }
-    bubble.append(element('p', mine ? 'text-[10px] text-white' : 'text-[10px] text-muted', timeLabel(date)));
+
+    bubble.append(
+        element(
+            'p',
+            mine ? 'text-[10px] text-white' : 'text-[10px] text-muted',
+            timeLabel(date)
+        )
+    );
+
     line.append(bubble);
     if (sideAction) line.append(sideAction);
     list.append(line);
   }
-  history.scrollTop = atBottom ? history.scrollHeight : previousTop;
+
+  history.scrollTop = atBottom
+      ? history.scrollHeight
+      : previousTop;
 }
 
 function action(label, handler, disabled = false) {
   const button = element('button', 'contact-action', label);
+
   button.type = 'button';
   button.disabled = disabled;
   button.addEventListener('click', handler);
+
   return button;
 }
 
 function renderPeople(listId, people, empty, buttons) {
   const list = byId(listId);
+
   list.textContent = '';
-  if (!people.length) list.append(element('li', 'py-2 text-xs text-muted', empty));
+
+  if (!people.length) {
+    list.append(
+        element('li', 'py-2 text-xs text-muted', empty)
+    );
+  }
+
   for (const person of people) {
     const row = element('li', 'border-b border-line py-2');
-    const description = element('p', 'break-words text-[13px] font-semibold', person.displayName);
-    const username = element('p', 'break-words text-[11px] text-muted', '@' + person.username);
+
+    const description = element(
+        'p',
+        'break-words text-[13px] font-semibold',
+        person.displayName
+    );
+
+    const username = element(
+        'p',
+        'break-words text-[11px] text-muted',
+        '@' + person.username
+    );
+
     const actions = element('div', 'mt-1 flex flex-wrap gap-2');
+
     actions.append(...buttons(person));
+
     row.append(description, username, actions);
     list.append(row);
   }
 }
 
 function messageContact(person) {
-  return action('Message', () => window.chatflow.openDirect(person.id, person.displayName, person.username, person.status || ''));
+  return action('Message', () =>
+      window.chatflow.openDirect(
+          person.id,
+          person.displayName,
+          person.username,
+          person.status || ''
+      )
+  );
 }
 
 function showSearch(payload) {
   byId('conversations').hidden = true;
   byId('conversations').classList.remove('flex');
+
   byId('people').hidden = false;
-  renderPeople('search-results', JSON.parse(payload), 'Aucun compte trouvé.', person => [
-    messageContact(person),
-    action('Ajouter', () => window.chatflow.changeContact('add', person.id), person.isFriend || Boolean(person.pendingStatus)),
-  ]);
+
+  renderPeople(
+      'search-results',
+      JSON.parse(payload),
+      'Aucun compte trouvé.',
+      person => [
+        messageContact(person),
+
+        action(
+            'Ajouter',
+            () => window.chatflow.changeContact('add', person.id),
+            person.isFriend || Boolean(person.pendingStatus)
+        )
+      ]
+  );
 }
 
 function showContacts(friends, requests) {
-  renderPeople('friends', JSON.parse(friends), 'Aucun contact.', person => [
-    messageContact(person),
-    action('Retirer', () => window.chatflow.changeContact('remove', person.id)),
-  ]);
-  renderPeople('requests', JSON.parse(requests), 'Aucune demande en attente.', person => [
-    action('Accepter', () => window.chatflow.changeContact('accept', person.requestId)),
-    action('Refuser', () => window.chatflow.changeContact('decline', person.requestId)),
-  ]);
+  renderPeople(
+      'friends',
+      JSON.parse(friends),
+      'Aucun contact.',
+      person => [
+        messageContact(person),
+
+        action(
+            'Retirer',
+            () => window.chatflow.changeContact('remove', person.id)
+        )
+      ]
+  );
+
+  renderPeople(
+      'requests',
+      JSON.parse(requests),
+      'Aucune demande en attente.',
+      person => [
+        action(
+            'Accepter',
+            () => window.chatflow.changeContact('accept', person.requestId)
+        ),
+
+        action(
+            'Refuser',
+            () => window.chatflow.changeContact('decline', person.requestId)
+        )
+      ]
+  );
 }
 
 function clearSearch() {
@@ -398,12 +703,16 @@ window.chatflowReady = function () {
     clearSearch();
     search.focus();
   });
+
+  // Envoi d'un message
   byId('composer').addEventListener('submit', event => {
     event.preventDefault();
 
     const body = message.value.trim();
 
-    if (!selectedId || !body || pending.has(selectedId)) return;
+    if (!selectedId || !body || pending.has(selectedId)) {
+      return;
+    }
 
     pending.add(selectedId);
     send.disabled = true;
@@ -414,30 +723,61 @@ window.chatflowReady = function () {
     // Envoyer le message au serveur
     window.chatflow.send(body);
   });
-  attach.addEventListener('click', () => attachment.click());
+
+  // Ouvrir le sélecteur de fichiers
+  attach.addEventListener('click', () => {
+    attachment.click();
+  });
+
+  // Sélection et validation d'un fichier
   attachment.addEventListener('change', () => {
     const file = attachment.files && attachment.files[0];
-    if (!file || attachmentBusy || !selectedId) return;
-    const conversation = selectedId;
-    if (file.size === 0 || file.size > 12 * 1024 * 1024) {
-      showStatus('Choisissez un fichier de 1 octet à 12 Mo.');
+
+    if (!file || attachmentBusy || !selectedId) {
+      return;
+    }
+
+    // Vérifier si le fichier est vide
+    if (file.size === 0) {
+      showStatus(
+          'Le fichier est vide. Choisissez un autre fichier.',
+          'error'
+      );
+
       attachment.value = '';
       return;
     }
-    attachmentBusy = true;
-    attach.disabled = true;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const encoded = String(reader.result).split(',', 2)[1] || '';
-      window.chatflow.upload(conversation, file.name, file.type || 'application/octet-stream', encoded);
-    };
-    reader.onerror = () => attachmentFinished('Impossible de lire ce fichier. Vérifiez son existence et vos droits d’accès.');
-    reader.onabort = () => attachmentFinished('Lecture du fichier annulée.');
-    try {
-      reader.readAsDataURL(file);
-    } catch (error) {
-      attachmentFinished('Impossible de lire ce fichier. Vérifiez son existence et vos droits d’accès.');
+
+    // Vérifier la taille maximale
+    if (file.size > MAX_ATTACHMENT_SIZE) {
+      showStatus(
+          'Fichier trop volumineux. La taille maximale autorisée est de 12 Mo.',
+          'error'
+      );
+
+      attachment.value = '';
+      return;
     }
+
+    // Vérifier le format du fichier
+    if (!isAllowedFile(file)) {
+      showStatus(
+          'Format non autorisé. Formats acceptés : PNG, JPG, JPEG, GIF, WEBP, PDF, DOC, DOCX et TXT.',
+          'error'
+      );
+
+      attachment.value = '';
+      return;
+    }
+
+    // Conserver le fichier pour permettre une nouvelle tentative
+    failedAttachment = {
+      file: file,
+      conversationId: String(selectedId),
+      base64: null
+    };
+
+    startAttachmentUpload(failedAttachment);
   });
   byId('logout').addEventListener('click', () => {
     byId('logout').disabled = true;
@@ -447,34 +787,73 @@ window.chatflowReady = function () {
 };
 
 window.showAttachmentPreview = function (id, mime, base64) {
-  const image = document.querySelector('img[data-attachment-id="' + String(id).replace(/[^0-9]/g, '') + '"]');
-  if (image) image.src = 'data:' + mime + ';base64,' + base64;
+  const image = document.querySelector(
+      'img[data-attachment-id="' +
+      String(id).replace(/[^0-9]/g, '') +
+      '"]'
+  );
+
+  if (image) {
+    image.src = 'data:' + mime + ';base64,' + base64;
+  }
 };
 
 function historyFailed(id) {
   if (id === selectedId) {
-    byId('messages').replaceChildren(element('p', 'text-center text-sm text-muted', 'Impossible de charger les messages.'));
+    byId('messages').replaceChildren(
+        element(
+            'p',
+            'text-center text-sm text-muted',
+            'Impossible de charger les messages.'
+        )
+    );
   }
 }
 
 function refreshSearch() {
-  if (!byId('people').hidden && search.value.trim().length >= 2) {
+  if (
+      !byId('people').hidden &&
+      search.value.trim().length >= 2
+  ) {
     window.chatflow.search(search.value.trim(), true);
   }
 }
 
 function liveConnectionFailed(message) {
   const banner = byId('live-status');
-  banner.textContent = 'Réception en temps réel interrompue. Déconnectez-vous puis reconnectez-vous. ' + message;
+
+  banner.textContent =
+      'Réception en temps réel interrompue. Déconnectez-vous puis reconnectez-vous. ' +
+      message;
+
   banner.hidden = false;
 }
 
-function attachmentFinished(message) {
+// --------------------------------------------------
+// RESULTAT DE L'ENVOI D'UNE PIECE JOINTE
+// --------------------------------------------------
+
+function attachmentFinished(message, successful = false) {
   attachmentBusy = false;
+
   attach.disabled = !selectedId;
-  attachment.value = '';
-  showStatus(message);
+
+  if (successful) {
+    // Envoi réussi
+    failedAttachment = null;
+    attachment.value = '';
+
+    showStatus(message, 'success');
+
+  } else {
+    // Envoi échoué : garder le fichier pour réessayer
+    showStatus(message, 'error', true);
+  }
 }
+
+// --------------------------------------------------
+// RESULTAT DU TELECHARGEMENT
+// --------------------------------------------------
 
 function attachmentDownloadFinished(blobId, message) {
   downloading.delete(blobId);
