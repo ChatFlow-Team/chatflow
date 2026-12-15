@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; base-uri 'none'; form-action 'none'">
   <title>Messagerie · ChatFlow</title>
-  <link rel="stylesheet" href="chatflow.css">
+  <link rel="stylesheet" href="chatflow.scss">
   <script src="messenger.js" defer></script>
 </head>
 <body>
@@ -22,6 +22,16 @@
       </div>
       <button class="ml-3 shrink-0 rounded-md px-2 py-1 text-xs text-lavender hover:bg-white/10" id="logout" type="button">Se déconnecter</button>
     </header>
+
+    <!-- Zone des notifications -->
+    <div
+      id="notification-container"
+      class="fixed right-6 top-[76px] z-[9999] flex w-[min(420px,calc(100vw-32px))] flex-col gap-3 pointer-events-none"
+      aria-live="polite"
+      aria-atomic="false"
+    >
+    </div>
+
     <p id="live-status" class="auth-alert" role="alert" hidden></p>
     <div class="flex min-h-0 flex-1">
       <aside class="messenger-sidebar" aria-label="Conversations">

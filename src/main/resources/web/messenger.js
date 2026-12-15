@@ -483,3 +483,139 @@ function attachmentDownloadFinished(blobId, message) {
   });
   showStatus(message);
 }
+
+
+const NotificationManager = (() => {
+  const container = document.getElementById("notification-container");
+  const timers = new Map();
+
+  const styles = {
+    success: {
+      title: "Opération réussie",
+      icon: "✓",
+      border: "border-l-green-500",
+      iconBg: "bg-green-100",
+      iconColor: "text-green-700",
+      progress: "bg-green-500"
+    },
+    error: {
+      title: "Opération échouée",
+      icon: "✕",
+      border: "border-l-red-500",
+      iconBg: "bg-red-100",
+      iconColor: "text-red-700",
+      progress: "bg-red-500"
+    },
+    info: {
+      title: "Information",
+      icon: "i",
+      border: "border-l-blue-500",
+      iconBg: "bg-blue-100",
+      iconColor: "text-blue-700",
+      progress: "bg-blue-500"
+    }
+  };
+
+  function show(message, type = "success") {
+    if (!container) return;
+
+    const style = styles[type] || styles.info;
+    const id = crypto.randomUUID();
+
+    const notification = document.createElement("div");
+
+    notification.className = [
+      "pointer-events-auto relative flex w-full items-start gap-3",
+      "overflow-hidden rounded-xl border border-l-4 border-gray-200",
+      "bg-white p-4 shadow-xl",
+      style.border,
+      "opacity-0 translate-x-6",
+      "transition-all duration-300 ease-out"
+    ].join(" ");
+
+    const icon = document.createElement("span");
+    icon.className = [
+      "flex h-9 w-9 shrink-0 items-center justify-center",
+      "rounded-lg text-lg font-bold",
+      style.iconBg,
+      style.iconColor
+    ].join(" ");
+    icon.textContent = style.icon;
+
+    const content = document.createElement("div");
+    content.className = "min-w-0 flex-1";
+
+    const title = document.createElement("p");
+    title.className = "mb-1 text-sm font-bold text-gray-900";
+    title.textContent = style.title;
+
+    const description = document.createElement("p");
+    description.className =
+        "break-words text-xs leading-relaxed text-gray-600";
+    description.textContent = message;
+
+    content.append(title, description);
+
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = [
+      "flex h-7 w-7 shrink-0 items-center justify-center",
+      "rounded-md text-lg text-gray-400",
+      "transition hover:bg-gray-100 hover:text-gray-800"
+    ].join(" ");
+    close.setAttribute("aria-label", "Fermer la notification");
+    close.textContent = "×";
+
+    const progress = document.createElement("div");
+    progress.className = [
+      "absolute bottom-0 left-0 h-[3px] w-full",
+      style.progress,
+      "transition-[width] duration-[20000ms] linear"
+    ].join(" ");
+
+    notification.append(icon, content, close, progress);
+    container.appendChild(notification);
+
+    let leaving = false;
+
+    function dismiss() {
+      if (leaving) return;
+      leaving = true;
+
+      clearTimeout(timers.get(id));
+      timers.delete(id);
+
+      notification.classList.remove(
+          "translate-x-0",
+          "opacity-100"
+      );
+
+      notification.classList.add(
+          "translate-x-6",
+          "opacity-0"
+      );
+
+      setTimeout(() => notification.remove(), 300);
+    }
+
+    close.addEventListener("click", dismiss);
+
+    requestAnimationFrame(() => {
+      notification.classList.remove("translate-x-6", "opacity-0");
+      notification.classList.add("translate-x-0", "opacity-100");
+
+      requestAnimationFrame(() => {
+        progress.classList.remove("w-full");
+        progress.classList.add("w-0");
+      });
+    });
+
+    timers.set(id, setTimeout(dismiss, 20000));
+  }
+
+  return {
+    success: message => show(message, "success"),
+    error: message => show(message, "error"),
+    info: message => show(message, "info")
+  };
+})();
