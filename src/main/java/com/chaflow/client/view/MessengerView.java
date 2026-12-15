@@ -6,16 +6,19 @@ import com.chaflow.client.controller.ChatController;
 import com.chaflow.client.controller.MessengerController;
 import com.fasterxml.jackson.core.json.JsonWriteFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+
 import java.io.IOException;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ExecutorService;
+
 import javafx.application.Platform;
 import javafx.scene.control.Alert;
 import javafx.scene.control.ButtonType;
 import javafx.scene.web.WebView;
 import javafx.stage.FileChooser;
+
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.AccessDeniedException;
@@ -80,7 +83,8 @@ public final class MessengerView {
                     else refreshConversations();
                 });
             }
-            default -> { }
+            default -> {
+            }
         }
     }
 
@@ -240,22 +244,53 @@ public final class MessengerView {
 
         public void upload(String conversationId, String filename, String contentType, String base64Data) {
             status("Envoi de « " + filename + " »…");
+
             run(() -> {
                 try {
                     long id = Long.parseLong(conversationId);
-                    if (id <= 0) throw new IllegalArgumentException("Sélectionnez une conversation.");
-                    if (base64Data == null || base64Data.length() > 17_000_000) {
+
+                    if (id <= 0) {
+                        throw new IllegalArgumentException("Sélectionnez une conversation.");
+                    }
+
+                    if (filename == null || filename.isBlank()) {
+                        throw new IllegalArgumentException("Nom de fichier invalide.");
+                    }
+
+                    if (base64Data == null || base64Data.isBlank()) {
+                        throw new IllegalArgumentException("Le fichier sélectionné est vide ou invalide.");
+                    }
+
+                    if (base64Data.length() > 17_000_000) {
                         throw new IllegalArgumentException("Fichier trop volumineux (maximum 12 Mo).");
                     }
+
                     chat.uploadAttachment(account.token(), id, filename, contentType, base64Data);
+
                     onUi(() -> {
-                        page.call("attachmentFinished", "Fichier envoyé : " + filename);
-                        if (selectedId == id) loadHistory(); else refreshConversations();
+                        // true indique que l'envoi a réussi.
+                        page.call(
+                                "attachmentFinished",
+                                "Fichier envoyé avec succès : " + filename,
+                                true
+                        );
+
+                        if (selectedId == id) loadHistory();
+                        else refreshConversations();
                     });
+
                 } catch (Exception error) {
-                    String prefix = error instanceof IOException && !(error instanceof SocketClient.ServerException)
-                            ? "Envoi non confirmé. Vérifiez l’historique avant de réessayer. " : "Envoi refusé : ";
-                    onUi(() -> page.call("attachmentFinished", prefix + transferError(error)));
+                    String prefix = error instanceof IOException
+                            && !(error instanceof SocketClient.ServerException)
+                            ? "Envoi non confirmé. Vérifiez l’historique avant de réessayer. "
+                            : "Envoi refusé : ";
+
+                    // false indique que l'envoi a échoué.
+                    onUi(() -> page.call(
+                            "attachmentFinished",
+                            prefix + transferError(error),
+                            false
+                    ));
                 }
             });
         }
@@ -263,7 +298,7 @@ public final class MessengerView {
         public void previewAttachment(String blobId) {
             run(() -> {
                 try {
-                    Map<String,Object> result = chat.downloadAttachment(account.token(), Long.parseLong(blobId));
+                    Map<String, Object> result = chat.downloadAttachment(account.token(), Long.parseLong(blobId));
                     String mime = Objects.toString(result.get("contentType"), "application/octet-stream");
                     if (!mime.startsWith("image/")) return;
                     String data = Objects.toString(result.get("data"), "");
@@ -277,7 +312,7 @@ public final class MessengerView {
         public void downloadAttachment(String blobId, String filename) {
             run(() -> {
                 try {
-                    Map<String,Object> result = chat.downloadAttachment(account.token(), Long.parseLong(blobId));
+                    Map<String, Object> result = chat.downloadAttachment(account.token(), Long.parseLong(blobId));
                     byte[] bytes = Base64.getDecoder().decode(Objects.toString(result.get("data"), ""));
                     String downloadFilename = Path.of(Objects.toString(result.get("filename"), filename)
                             .replace('\\', '/')).getFileName().toString();
@@ -365,14 +400,20 @@ public final class MessengerView {
     }
 
     private static String localFileError(Exception error) {
-        if (error instanceof AccessDeniedException || error instanceof SecurityException) return "Enregistrement impossible : accès refusé au dossier choisi.";
-        if (error instanceof NoSuchFileException) return "Enregistrement impossible : le dossier choisi est introuvable.";
-        if (error instanceof FileAlreadyExistsException) return "Le fichier existe déjà. Choisissez un autre nom ou confirmez son remplacement.";
-        if (error instanceof AtomicMoveNotSupportedException) return "Remplacement impossible sur ce support. Choisissez un autre dossier.";
+        if (error instanceof AccessDeniedException || error instanceof SecurityException)
+            return "Enregistrement impossible : accès refusé au dossier choisi.";
+        if (error instanceof NoSuchFileException)
+            return "Enregistrement impossible : le dossier choisi est introuvable.";
+        if (error instanceof FileAlreadyExistsException)
+            return "Le fichier existe déjà. Choisissez un autre nom ou confirmez son remplacement.";
+        if (error instanceof AtomicMoveNotSupportedException)
+            return "Remplacement impossible sur ce support. Choisissez un autre dossier.";
         return "Enregistrement impossible. Vérifiez les droits et l’espace disque du dossier choisi.";
     }
 
-    /** Stops delivering UI updates and returns the socket cleanup for a background thread. */
+    /**
+     * Stops delivering UI updates and returns the socket cleanup for a background thread.
+     */
     public Runnable detach() {
         closed = true;
         page.detach();
