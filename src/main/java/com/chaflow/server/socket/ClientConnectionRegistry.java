@@ -27,6 +27,10 @@ public final class ClientConnectionRegistry {
         subscribers.computeIfAbsent(userId, ignored -> ConcurrentHashMap.newKeySet()).add(subscriber);
         return subscriber;
     }
+    public boolean isConnected(long userId) {
+        Set<Subscriber> connections = subscribers.get(userId);
+        return connections != null && !connections.isEmpty();
+    }
 
     public void publish(long userId, Object event) {
         Set<Subscriber> connections = subscribers.get(userId);

@@ -1,3 +1,4 @@
+
 package com.chaflow.server;
 
 import com.chaflow.server.service.AuthService;
@@ -17,6 +18,9 @@ import com.chaflow.shared.SocketFrames;
 import java.nio.file.AccessDeniedException;
 import java.sql.SQLException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.chaflow.server.dao.CallDAO;
+import com.chaflow.server.service.CallService;
+import com.chaflow.server.model.Call;
 
 import java.io.*;
 import java.net.ServerSocket;
@@ -37,6 +41,10 @@ public final class SocketServer {
     private static final ConcurrentMap<String, Long> SESSIONS = new ConcurrentHashMap<>();
     private static final ClientConnectionRegistry CONNECTIONS = new ClientConnectionRegistry();
     private static final StorageService STORAGE = new StorageService(Database.getDataSource());
+
+    // Gestion des appels audio et vidéo.
+    private static final CallService CALLS =
+            new CallService(new CallDAO(Database.getDataSource()));
 
     public static void main(String[] args) throws Exception {
         Database.migrate();
@@ -65,6 +73,8 @@ public final class SocketServer {
 
     private static void handleEventConnection(Socket socket, BufferedReader reader, BufferedWriter writer, String request) {
         ClientConnectionRegistry.Subscriber subscriber = null;
+        Long disconnectedUserId = null;
+
         try {
             String[] fields = request.split("\\t", -1);
             if (fields.length != 2) throw new IllegalArgumentException("Invalid event subscription request.");
@@ -72,19 +82,27 @@ public final class SocketServer {
             Long userId = SESSIONS.get(token);
             if (userId == null) throw new IllegalArgumentException("Session expired. Please sign in again.");
 
+            // On conserve l'identifiant pour traiter les appels à la déconnexion.
+            disconnectedUserId = userId;
+
             socket.setSoTimeout(0);
             writer.write("OK\t" + enc(JSON.writeValueAsString(Map.of("eventChannel", "CONNECTED"))));
             writer.newLine();
             writer.flush();
+
             subscriber = CONNECTIONS.register(userId, token, socket, writer);
+
             if (!SESSIONS.containsKey(token))
                 throw new IllegalArgumentException("Session expired. Please sign in again.");
+
             writer.write("EVENT\t" + enc(JSON.writeValueAsString(Map.of("event", "CONNECTED", "data", Map.of()))));
             writer.newLine();
             writer.flush();
+
             while (reader.readLine() != null) {
                 // The event channel is server-push only. Client lines are reserved for future heartbeats.
             }
+
         } catch (IllegalArgumentException e) {
             try { writer.write("ERROR\t" + enc(e.getMessage())); writer.newLine(); writer.flush(); } catch (IOException ignored) { }
         } catch (IOException e) {
@@ -93,6 +111,25 @@ public final class SocketServer {
             System.err.println("Could not establish realtime connection: " + e.getMessage());
         } finally {
             CONNECTIONS.unregister(subscriber);
+
+            // Terminer les appels actifs si l'utilisateur n'a plus de connexion.
+            if (disconnectedUserId != null
+                    && !CONNECTIONS.isConnected(disconnectedUserId)) {
+                try {
+                    for (Call call : CALLS.endActiveForUser(disconnectedUserId)) {
+                        Map<String, Object> data = CallService.asMap(call);
+                        Map<String, Object> ended = Map.of(
+                                "event", "CALL_ENDED",
+                                "data", data
+                        );
+
+                        CONNECTIONS.publish(call.callerId(), ended);
+                        CONNECTIONS.publish(call.receiverId(), ended);
+                    }
+                } catch (Exception e) {
+                    System.err.println("Could not close calls after disconnect: " + e.getMessage());
+                }
+            }
         }
     }
 
@@ -101,6 +138,7 @@ public final class SocketServer {
             if (request == null || request.isBlank()) throw new IllegalArgumentException("Empty request.");
             String[] f = request.split("\\t", -1);
             String cmd=f[0]; Object result;
+
             if ("LOGIN".equals(cmd) && f.length==3) {
                 AuthService.Account a=AUTH.login(dec(f[1]),dec(f[2])); result=account(a);
             } else if ("REGISTER".equals(cmd) && f.length==5) {
@@ -108,16 +146,27 @@ public final class SocketServer {
             } else {
                 if(f.length<2)throw new IllegalArgumentException("Authentication required.");
                 Long me=SESSIONS.get(dec(f[1])); if(me==null)throw new IllegalArgumentException("Session expired. Please sign in again.");
+
                 result=switch(cmd){
+
                     case "SEARCH_USERS" -> { require(f,3); yield CHAT.searchUsers(me,dec(f[2])); }
+
                     case "FRIEND_REQUEST" -> { require(f,3); yield CHAT.sendFriendRequest(me,Long.parseLong(dec(f[2]))); }
+
                     case "FRIEND_RESPOND" -> { require(f,4); CHAT.respondFriendRequest(me,Long.parseLong(dec(f[2])),Boolean.parseBoolean(dec(f[3]))); yield Map.of("message","Friend request updated."); }
+
                     case "FRIEND_REQUESTS" -> CHAT.friendRequests(me);
+
                     case "FRIENDS" -> CHAT.friends(me);
+
                     case "FRIEND_REMOVE" -> { require(f,3); CHAT.removeFriend(me,Long.parseLong(dec(f[2]))); yield Map.of("message","Friend removed."); }
+
                     case "OPEN_DIRECT" -> { require(f,3); yield Map.of("conversationId",CHAT.openDirectConversation(me,Long.parseLong(dec(f[2])))); }
+
                     case "CONVERSATIONS" -> CHAT.conversations(me);
+
                     case "MESSAGES" -> { require(f,3); yield CHAT.messages(me,Long.parseLong(dec(f[2])),200); }
+
                     case "SEND_MESSAGE" -> {
                         require(f,4);
                         long conversationId = Long.parseLong(dec(f[2]));
@@ -130,6 +179,7 @@ public final class SocketServer {
                         }
                         yield message;
                     }
+
                     // SCRUM-116 - Diyae Fanoui : traitement de l'envoi d'une pièce jointe via Socket.
                     case "UPLOAD_ATTACHMENT" -> {
                         require(f,6);
@@ -142,11 +192,116 @@ public final class SocketServer {
                         for (Long recipientId : CHAT.activeParticipantIds(me, conversationId)) CONNECTIONS.publish(recipientId,event);
                         yield uploaded;
                     }
+
                     // SCRUM-116 - Diyae Fanoui : traitement du téléchargement d'une pièce jointe via Socket.
                     case "DOWNLOAD_ATTACHMENT" -> {
                         require(f,3);
                         yield attachmentRequest(() -> STORAGE.download(me, Long.parseLong(dec(f[2]))));
                     }
+
+                    // Gestion des appels audio et vidéo.
+
+                    case "CALL_START" -> {
+                        require(f,4);
+
+                        long receiver = Long.parseLong(dec(f[2]));
+                        String callType = dec(f[3]);
+
+                        if (!CONNECTIONS.isConnected(receiver)) {
+                            throw new IllegalArgumentException("Cet utilisateur n'est pas connecté.");
+                        }
+
+                        Call call = CALLS.start(me, receiver, callType);
+                        Map<String,Object> data = CallService.asMap(call);
+
+                        CONNECTIONS.publish(receiver, Map.of(
+                                "event", "CALL_INCOMING",
+                                "data", data
+                        ));
+
+                        yield data;
+                    }
+
+                    case "CALL_ACCEPT" -> {
+                        require(f,3);
+
+                        long callId = Long.parseLong(dec(f[2]));
+                        long callerId = CALLS.otherParticipant(me, callId);
+
+                        if (!CONNECTIONS.isConnected(callerId)) {
+                            throw new IllegalArgumentException("L'appelant n'est plus connecté.");
+                        }
+
+                        Call call = CALLS.accept(me, callId);
+                        Map<String,Object> data = CallService.asMap(call);
+
+                        CONNECTIONS.publish(call.callerId(), Map.of(
+                                "event", "CALL_ACCEPTED",
+                                "data", data
+                        ));
+
+                        yield data;
+                    }
+
+                    case "CALL_REJECT" -> {
+                        require(f,3);
+
+                        Call call = CALLS.reject(me, Long.parseLong(dec(f[2])));
+                        Map<String,Object> data = CallService.asMap(call);
+
+                        CONNECTIONS.publish(call.callerId(), Map.of(
+                                "event", "CALL_REJECTED",
+                                "data", data
+                        ));
+
+                        yield data;
+                    }
+
+                    case "CALL_END" -> {
+                        require(f,3);
+
+                        Call call = CALLS.end(me, Long.parseLong(dec(f[2])));
+                        Map<String,Object> data = CallService.asMap(call);
+
+                        Map<String,Object> event = Map.of(
+                                "event", "CALL_ENDED",
+                                "data", data
+                        );
+
+                        CONNECTIONS.publish(call.callerId(), event);
+                        CONNECTIONS.publish(call.receiverId(), event);
+
+                        yield data;
+                    }
+
+                    case "CALL_SIGNAL" -> {
+                        require(f,5);
+
+                        long callId = Long.parseLong(dec(f[2]));
+                        String signalType = dec(f[3]);
+                        String payload = dec(f[4]);
+
+                        long target = CALLS.signalTarget(me, callId, signalType, payload);
+
+                        if (!CONNECTIONS.isConnected(target)) {
+                            throw new IllegalArgumentException("L'autre participant n'est plus connecté.");
+                        }
+
+                        Map<String,Object> data = Map.of(
+                                "callId", callId,
+                                "fromUserId", me,
+                                "signalType", signalType.toUpperCase(Locale.ROOT),
+                                "payload", payload
+                        );
+
+                        CONNECTIONS.publish(target, Map.of(
+                                "event", "CALL_SIGNAL",
+                                "data", data
+                        ));
+
+                        yield Map.of("sent", true);
+                    }
+
                     case "LOGOUT" -> {
                         String token = dec(f[1]);
                         SESSIONS.remove(token);
@@ -154,15 +309,24 @@ public final class SocketServer {
                         AUTH.setOnlineStatus(me,"HORS_LIGNE");
                         yield Map.of("message","Signed out.");
                     }
+
                     default -> throw new IllegalArgumentException("Unknown request.");
                 };
             }
+
             return "OK\t"+enc(JSON.writeValueAsString(result));
+
         } catch (AttachmentException error) {
             error.printStackTrace();
             return "ERROR\t" + enc(error.getMessage());
-        } catch (IllegalArgumentException e) { return "ERROR\t"+enc(e.getMessage()==null?"Invalid request.":e.getMessage()); }
-        catch (Exception e) { e.printStackTrace(); return "ERROR\t"+enc("Server error. Check the server logs."); }
+
+        } catch (IllegalArgumentException e) {
+            return "ERROR\t"+enc(e.getMessage()==null?"Invalid request.":e.getMessage());
+
+        } catch (Exception e) {
+            e.printStackTrace();
+            return "ERROR\t"+enc("Server error. Check the server logs.");
+        }
     }
 
     private static Map<String, Object> attachmentRequest(AttachmentRequest request) throws Exception {
@@ -185,7 +349,10 @@ public final class SocketServer {
     }
 
     private static Map<String,Object> account(AuthService.Account a){try{AUTH.setOnlineStatus(a.id(),"EN_LIGNE");}catch(Exception e){throw new IllegalStateException("Could not update account status.",e);}String token=UUID.randomUUID().toString();SESSIONS.put(token,a.id());Map<String,Object> m=new LinkedHashMap<>();m.put("id",a.id());m.put("phone",a.phone());m.put("username",a.username());m.put("displayName",a.displayName());m.put("token",token);return m;}
+
     private static void require(String[] f,int n){if(f.length!=n)throw new IllegalArgumentException("Invalid request format.");}
+
     private static String dec(String s){return new String(DEC.decode(s),StandardCharsets.UTF_8);}
+
     private static String enc(String s){return ENC.encodeToString(s.getBytes(StandardCharsets.UTF_8));}
 }
