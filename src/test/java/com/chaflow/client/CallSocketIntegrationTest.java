@@ -188,10 +188,14 @@ class CallSocketIntegrationTest {
         }
     }
 
-    @Test void acceptedCallRelaysOfferAnswerAndCandidatesBetweenPeers() throws Exception {
+    @ParameterizedTest(name = "Cycle complet d’un appel {0}")
+    @ValueSource(strings = {"AUDIO", "VIDEO"})
+    void twoPeersCompleteACallAndCanCallAgain(String type) throws Exception {
         try (Peer alice = new Peer(); Peer bob = new Peer()) {
             alice.service.openDirect(alice.token(), bob.id());
-            var ringing = alice.service.startCall(alice.token(), bob.id(), "AUDIO");
+            var ringing = alice.service.startCall(alice.token(), bob.id(), type);
+            assertEquals("RINGING", ringing.get("status"));
+            assertEquals(type, ringing.get("type"));
             assertEquals(Map.of("event", "CALL_INCOMING", "data", ringing), bob.nextEvent());
             long callId = ((Number) ringing.get("callId")).longValue();
             String offer = "v=0\r\ns=Offre de test\r\na=sendrecv\r\n";
@@ -199,6 +203,7 @@ class CallSocketIntegrationTest {
                     () -> alice.service.signalCall(alice.token(), callId, "OFFER", offer));
 
             var accepted = bob.service.acceptCall(bob.token(), callId);
+            assertEquals("ACCEPTED", accepted.get("status"));
             assertEquals(Map.of("event", "CALL_ACCEPTED", "data", accepted), alice.nextEvent());
 
             assertRelayed(alice, bob, callId, "OFFER", offer);
@@ -211,10 +216,22 @@ class CallSocketIntegrationTest {
             assertThrows(SocketClient.ServerException.class,
                     () -> alice.service.signalCall(alice.token(), callId, "UNKNOWN", offer));
             var ended = alice.service.endCall(alice.token(), callId);
+            assertEquals("ENDED", ended.get("status"));
             assertEquals(Map.of("event", "CALL_ENDED", "data", ended), alice.nextEvent());
             assertEquals(Map.of("event", "CALL_ENDED", "data", ended), bob.nextEvent());
             assertThrows(SocketClient.ServerException.class,
                     () -> bob.service.signalCall(bob.token(), callId, "ANSWER", offer));
+            assertEquals(0, activeCalls(alice.id()));
+
+            var returnCall = bob.service.startCall(bob.token(), alice.id(), type);
+            long returnCallId = ((Number) returnCall.get("callId")).longValue();
+            assertNotEquals(callId, returnCallId);
+            assertEquals("RINGING", returnCall.get("status"));
+            assertEquals(Map.of("event", "CALL_INCOMING", "data", returnCall), alice.nextEvent());
+            var rejected = alice.service.rejectCall(alice.token(), returnCallId);
+            assertEquals("REJECTED", rejected.get("status"));
+            assertEquals(Map.of("event", "CALL_REJECTED", "data", rejected), bob.nextEvent());
+            assertEquals(0, activeCalls(bob.id()));
             assertNull(alice.events.poll(300, TimeUnit.MILLISECONDS));
             assertNull(bob.events.poll(300, TimeUnit.MILLISECONDS));
         }

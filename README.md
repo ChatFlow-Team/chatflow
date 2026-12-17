@@ -510,12 +510,31 @@ appliquée. Par exemple, si la réponse à `CALL_END` est perdue, le canal
 `EVENTS` encore ouvert peut recevoir `CALL_ENDED`. Le client ne doit pas
 relancer automatiquement la commande.
 
-Le test couvre le serveur TCP et PostgreSQL dans un conteneur de test isolé.
-Le scénario à trois clients vérifie aussi que le tiers reçoit un message
-ordinaire sur son canal d’événements après le cycle d’appel, sans y avoir reçu
-de notification d’appel.
-Utiliser JDK 21 et démarrer Docker avant de le lancer.
+#### Validation du cycle de bout en bout
+
+Le scénario `twoPeersCompleteACallAndCanCallAgain` utilise deux
+`SocketService` indépendants, un serveur TCP réel et un PostgreSQL isolé
+sous Docker. Il exécute le même parcours pour les types `AUDIO` et `VIDEO`.
+
+| Étape | Contrôle effectué |
+| --- | --- |
+| Démarrage | L’appelant reçoit `RINGING`. Le destinataire reçoit `CALL_INCOMING` avec les données du même appel. |
+| Acceptation et signalisation | Le destinataire reçoit `ACCEPTED` et l’appelant reçoit `CALL_ACCEPTED`. L’offre et la réponse transitent entre les deux clients. Les candidats ICE sont relayés dans les deux sens. |
+| Fin | L’appelant reçoit `ENDED`. Les deux clients reçoivent `CALL_ENDED`, le serveur refuse les signaux tardifs et aucun appel actif ne reste en base. |
+| Nouvel appel en sens inverse | L’ancien destinataire appelle à son tour. Le nouvel appel possède un autre identifiant. Le refus déclenche `CALL_REJECTED` et libère à nouveau les participants. |
+
+La suite contient aussi les scénarios ciblés de routage à trois clients et de
+coupure TCP. Le test de bout en bout porte sur la signalisation Java Socket,
+avec des données SDP et ICE de test. Le transport audio et vidéo, les
+périphériques et l’interface JavaFX relèvent de validations séparées.
+
+Résultat de la validation locale du 17 décembre 2026. Les deux cycles ont
+réussi. Maven a terminé avec 55 tests réussis, dont les 16 scénarios Socket
+d’appel. Le scénario graphique JavaFX à activation explicite était désactivé.
+
+Utiliser JDK 21 et démarrer Docker avant de lancer les tests.
 
 ```bash
 mvn -B -Dapi.version=1.44 -Dtest=CallSocketIntegrationTest test
+mvn -B -Dapi.version=1.44 clean verify
 ```
