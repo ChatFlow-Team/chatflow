@@ -26,6 +26,7 @@ public final class CallService {
     public Call end(long actor, long id) throws SQLException { return dao.transition(id, actor, CallStatus.ENDED); }
     public long otherParticipant(long actor, long id) throws SQLException { return dao.otherParticipant(id, actor, false); }
     public List<Call> endActiveForUser(long userId) throws SQLException { return dao.endActiveForUser(userId); }
+    public void markMissedIfRinging(long callId) throws SQLException { dao.markMissedIfRinging(callId); }
     public long signalTarget(long actor, long id, String type, String payload) throws SQLException {
         try { CallSignalType.valueOf(type == null ? "" : type.toUpperCase()); }
         catch (IllegalArgumentException e) { throw new IllegalArgumentException("Unsupported call signal."); }

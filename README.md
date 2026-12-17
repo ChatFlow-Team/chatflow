@@ -389,3 +389,45 @@ et la reprise après erreur avec deux clients et le vrai serveur Compose. Les er
 d’écriture locale sont injectées dans `AttachmentFilesTest` (écriture partielle,
 droits, dossier absent, publication et nettoyage impossibles) ; ces tests vérifient
 la conservation de l’original et l’absence de fichier final incomplet.
+
+### Sprint 4 — Protocole Socket des appels, premier lot
+
+Le client envoie une commande par connexion TCP sur le port 5050. Les
+notifications arrivent sur la connexion persistante ouverte avec `EVENTS`
+et le jeton du compte. Côté Java, utiliser `SocketService.startCall` et
+`SocketService.listenEvents`. Le client attend l’événement `CONNECTED` pour
+confirmer que son canal d’événements est prêt. Les appels réseau de
+l’interface doivent rester hors du thread JavaFX.
+
+Sur le fil, les champs sont séparés par des tabulations et la trame se termine
+par un saut de ligne. Le premier champ est littéral. Chacun des autres champs
+est encodé en UTF-8 puis en Base64 URL sans remplissage.
+
+| Trame | Champs après le premier champ, avant encodage |
+| --- | --- |
+| `EVENTS` | Jeton de session. La connexion reste ouverte après `OK` et reçoit ensuite les événements. |
+| `CALL_START` | Jeton de l’appelant, identifiant numérique du destinataire, type `AUDIO` ou `VIDEO`. |
+| `OK` pour `CALL_START` | Objet JSON décrivant l’appel créé. |
+| `ERROR` pour `CALL_START` | Message texte retourné au demandeur, remonté comme `SocketClient.ServerException`. |
+| `EVENT` | Objet JSON avec `event: "CALL_INCOMING"` et `data` contenant le même objet d’appel que la réponse. |
+
+L’objet d’appel contient `callId`, `callerId`, `receiverId`, `type`,
+`status: "RINGING"` et `createdAt` (date ISO 8601). Le serveur déduit
+l’appelant de son jeton. Il exige une conversation privée commune et refuse
+notamment un destinataire indisponible, un appel vers soi-même, un type invalide
+ou un second appel actif pour l’un des participants.
+
+Seules les connexions d’événements du destinataire reçoivent `CALL_INCOMING`.
+L’appelant reçoit `OK` sur sa connexion de requête après l’écriture réussie de
+l’événement sur au moins une connexion du destinataire. Cette écriture ne
+constitue pas un accusé de réception applicatif. Si aucune écriture ne réussit,
+le serveur passe l’appel encore en sonnerie à `MISSED` et renvoie `ERROR`.
+Une coupure sur la connexion de requête peut laisser le résultat inconnu du
+client, qui ne doit donc pas renvoyer automatiquement la commande.
+
+Le test couvre le serveur TCP et PostgreSQL dans un conteneur de test isolé.
+Utiliser JDK 21 et démarrer Docker avant de le lancer.
+
+```bash
+mvn -B -Dapi.version=1.44 -Dtest=CallSocketIntegrationTest test
+```

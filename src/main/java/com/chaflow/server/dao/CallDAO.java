@@ -114,6 +114,16 @@ public final class CallDAO {
         }
     }
 
+    public void markMissedIfRinging(long callId) throws SQLException {
+        try (Connection c = dataSource.getConnection(); PreparedStatement p = c.prepareStatement("""
+                UPDATE chatflow.calls SET status='MISSED', ended_at=CURRENT_TIMESTAMP
+                WHERE id=? AND status='RINGING'
+                """)) {
+            p.setLong(1, callId);
+            p.executeUpdate();
+        }
+    }
+
     public List<Call> endActiveForUser(long userId) throws SQLException {
         List<Call> ended = new ArrayList<>();
         try (Connection c = dataSource.getConnection(); PreparedStatement p = c.prepareStatement("""

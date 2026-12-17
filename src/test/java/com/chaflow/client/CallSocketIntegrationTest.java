@@ -1,0 +1,189 @@
+package com.chaflow.client;
+
+import com.chaflow.client.service.SocketService;
+import java.io.IOException;
+import java.net.ConnectException;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.sql.SQLException;
+import java.time.Duration;
+import java.util.Map;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.postgresql.ds.PGSimpleDataSource;
+import org.testcontainers.containers.PostgreSQLContainer;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class CallSocketIntegrationTest {
+    @TempDir static Path directory;
+    private static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:15-alpine");
+    private static final PGSimpleDataSource DB = new PGSimpleDataSource();
+    private static final AtomicInteger ACCOUNT_NUMBER = new AtomicInteger();
+    private static Process server;
+    private static int port;
+
+    @BeforeAll static void start() throws Exception {
+        POSTGRES.start();
+        DB.setUrl(POSTGRES.getJdbcUrl());
+        DB.setUser(POSTGRES.getUsername());
+        DB.setPassword(POSTGRES.getPassword());
+        try (ServerSocket free = new ServerSocket(0)) { port = free.getLocalPort(); }
+        Path storage = directory.resolve("storage");
+        Files.createDirectories(storage);
+        ProcessBuilder launch = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "-cp", System.getProperty("surefire.test.class.path", System.getProperty("java.class.path")),
+                "com.chaflow.server.SocketServer");
+        launch.environment().putAll(Map.of("CHAFLOW_PORT", Integer.toString(port),
+                "DB_URL", POSTGRES.getJdbcUrl(), "DB_USER", POSTGRES.getUsername(),
+                "DB_PASSWORD", POSTGRES.getPassword(), "CHAFLOW_STORAGE_ROOT", storage.toString()));
+        server = launch.redirectErrorStream(true).redirectOutput(directory.resolve("server.log").toFile()).start();
+        assertTimeoutPreemptively(Duration.ofSeconds(20), () -> {
+            while (true) {
+                assertTrue(server.isAlive(), () -> {
+                    try { return Files.readString(directory.resolve("server.log")); }
+                    catch (IOException error) { return error.toString(); }
+                });
+                try (Socket ignored = new Socket("127.0.0.1", port)) { break; }
+                catch (ConnectException error) { Thread.sleep(50); }
+            }
+        });
+    }
+
+    @AfterAll static void stop() throws Exception {
+        try {
+            if (server != null) {
+                server.destroy();
+                if (!server.waitFor(5, TimeUnit.SECONDS)) server.destroyForcibly();
+            }
+        } finally {
+            POSTGRES.stop();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"AUDIO", "VIDEO"})
+    void startReturnsRingingAndNotifiesOnlyTheReceiver(String type) throws Exception {
+        try (Peer alice = new Peer(); Peer bob = new Peer(); Peer observer = new Peer()) {
+            alice.service.openDirect(alice.token(), bob.id());
+            var started = alice.service.startCall(alice.token(), bob.id(), type);
+            assertTrue(((Number) started.get("callId")).longValue() > 0);
+            assertEquals(alice.id(), ((Number) started.get("callerId")).longValue());
+            assertEquals(bob.id(), ((Number) started.get("receiverId")).longValue());
+            assertEquals(type, started.get("type"));
+            assertEquals("RINGING", started.get("status"));
+            assertEquals(Map.of("event", "CALL_INCOMING", "data", started), bob.nextEvent());
+
+            assertThrows(SocketClient.ServerException.class,
+                    () -> alice.service.startCall(alice.token(), bob.id(), type));
+            assertThrows(SocketClient.ServerException.class,
+                    () -> observer.service.startCall(observer.token(), alice.id(), type));
+            assertNull(alice.events.poll(300, TimeUnit.MILLISECONDS));
+            assertNull(observer.events.poll(300, TimeUnit.MILLISECONDS));
+            assertNull(bob.events.poll(300, TimeUnit.MILLISECONDS));
+        }
+    }
+
+    @Test void offlineReceiverCannotBeCalled() throws Exception {
+        try (Peer alice = new Peer(); Peer bob = new Peer()) {
+            alice.service.openDirect(alice.token(), bob.id());
+            bob.service.logout(bob.token());
+            assertThrows(SocketClient.ServerException.class,
+                    () -> alice.service.startCall(alice.token(), bob.id(), "AUDIO"));
+            assertEquals(0, activeCalls(alice.id()));
+        }
+    }
+
+    @Test void receiverDisconnectingDuringCreationDoesNotLeaveAnActiveCall() throws Exception {
+        try (Peer alice = new Peer(); Peer bob = new Peer(); var executor = Executors.newSingleThreadExecutor();
+             var gate = DB.getConnection()) {
+            alice.service.openDirect(alice.token(), bob.id());
+            gate.setAutoCommit(false);
+            try (var lock = gate.prepareStatement(
+                    "SELECT pg_advisory_xact_lock(hashtextextended('chatflow-user:' || ?::text, 0))")) {
+                lock.setLong(1, Math.min(alice.id(), bob.id()));
+                lock.execute();
+            }
+            var start = executor.submit(() -> alice.service.startCall(alice.token(), bob.id(), "AUDIO"));
+            try {
+                awaitBlockedCall();
+                bob.service.logout(bob.token());
+            } finally {
+                gate.rollback();
+            }
+            var failure = assertThrows(ExecutionException.class, () -> start.get(5, TimeUnit.SECONDS));
+            var refused = assertInstanceOf(SocketClient.ServerException.class, failure.getCause());
+            assertTrue(refused.getMessage().contains("n'est plus joignable"), refused.getMessage());
+            assertEquals(0, activeCalls(alice.id()));
+
+            try (Peer nextReceiver = new Peer()) {
+                alice.service.openDirect(alice.token(), nextReceiver.id());
+                var retried = alice.service.startCall(alice.token(), nextReceiver.id(), "AUDIO");
+                assertEquals(Map.of("event", "CALL_INCOMING", "data", retried), nextReceiver.nextEvent());
+            }
+        }
+    }
+
+    private static void awaitBlockedCall() throws Exception {
+        try (var db = DB.getConnection(); var statement = db.createStatement()) {
+            assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
+                while (true) {
+                    try (var locks = statement.executeQuery(
+                            "SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted")) {
+                        if (locks.next()) return;
+                    }
+                    Thread.sleep(25);
+                }
+            });
+        }
+    }
+
+    private static int activeCalls(long callerId) throws SQLException {
+        try (var db = DB.getConnection(); var query = db.prepareStatement(
+                "SELECT count(*) FROM chatflow.calls WHERE caller_id=? AND status IN ('RINGING','ACCEPTED')")) {
+            query.setLong(1, callerId);
+            try (var result = query.executeQuery()) {
+                assertTrue(result.next());
+                return result.getInt(1);
+            }
+        }
+    }
+
+    private static final class Peer implements AutoCloseable {
+        final SocketService service = new SocketService(new SocketClient("127.0.0.1", port));
+        final BlockingQueue<Object> events = new LinkedBlockingQueue<>();
+        final SocketClient.AuthResult account;
+
+        Peer() throws Exception {
+            int n = ACCOUNT_NUMBER.incrementAndGet();
+            account = service.register("+21274100%04d".formatted(n), "call_s4_" + n,
+                    "Call Test " + n, "ChatFlow123!");
+            try {
+                assertTrue(account.successful(), account.message());
+                service.listenEvents(token(), events::add, events::add);
+                assertEquals("CONNECTED", nextEvent().get("event"));
+            } catch (Exception | AssertionError error) {
+                close();
+                throw error;
+            }
+        }
+
+        long id() { return account.userId(); }
+        String token() { return account.token(); }
+
+        Map<?, ?> nextEvent() throws InterruptedException {
+            Object event = events.poll(5, TimeUnit.SECONDS);
+            return assertInstanceOf(Map.class, event, () -> "Expected event, got " + event);
+        }
+
+        @Override public void close() { service.close(); }
+    }
+}

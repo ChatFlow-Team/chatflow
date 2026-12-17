@@ -24,7 +24,11 @@ public final class ClientConnectionRegistry {
 
     public Subscriber register(long userId, String token, Socket socket, BufferedWriter writer) {
         Subscriber subscriber = new Subscriber(userId, token, socket, writer);
-        subscribers.computeIfAbsent(userId, ignored -> ConcurrentHashMap.newKeySet()).add(subscriber);
+        subscribers.compute(userId, (ignored, connections) -> {
+            if (connections == null) connections = ConcurrentHashMap.newKeySet();
+            connections.add(subscriber);
+            return connections;
+        });
         return subscriber;
     }
     public boolean isConnected(long userId) {
@@ -32,34 +36,37 @@ public final class ClientConnectionRegistry {
         return connections != null && !connections.isEmpty();
     }
 
-    public void publish(long userId, Object event) {
+    /** Returns whether at least one event connection accepted the write. */
+    public boolean publish(long userId, Object event) {
         Set<Subscriber> connections = subscribers.get(userId);
-        if (connections == null || connections.isEmpty()) return;
+        if (connections == null || connections.isEmpty()) return false;
 
         final String payload;
         try {
             payload = ENCODER.encodeToString(JSON.writeValueAsString(event).getBytes(StandardCharsets.UTF_8));
         } catch (Exception e) {
             System.err.println("Could not serialize realtime event: " + e.getMessage());
-            return;
+            return false;
         }
 
+        boolean written = false;
         for (Subscriber subscriber : connections) {
             try {
                 subscriber.send("EVENT\t" + payload);
+                written = true;
             } catch (IOException e) {
                 unregister(subscriber);
             }
         }
+        return written;
     }
 
     public void unregister(Subscriber subscriber) {
         if (subscriber == null) return;
-        Set<Subscriber> connections = subscribers.get(subscriber.userId);
-        if (connections != null) {
+        subscribers.computeIfPresent(subscriber.userId, (ignored, connections) -> {
             connections.remove(subscriber);
-            if (connections.isEmpty()) subscribers.remove(subscriber.userId, connections);
-        }
+            return connections.isEmpty() ? null : connections;
+        });
         subscriber.close();
     }
 
