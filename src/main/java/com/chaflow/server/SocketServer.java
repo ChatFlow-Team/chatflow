@@ -90,14 +90,15 @@ public final class SocketServer {
             writer.newLine();
             writer.flush();
 
-            subscriber = CONNECTIONS.register(userId, token, socket, writer);
+            synchronized (writer) {
+                subscriber = CONNECTIONS.register(userId, token, socket, writer);
+                if (!SESSIONS.containsKey(token))
+                    throw new IllegalArgumentException("Session expired. Please sign in again.");
 
-            if (!SESSIONS.containsKey(token))
-                throw new IllegalArgumentException("Session expired. Please sign in again.");
-
-            writer.write("EVENT\t" + enc(JSON.writeValueAsString(Map.of("event", "CONNECTED", "data", Map.of()))));
-            writer.newLine();
-            writer.flush();
+                writer.write("EVENT\t" + enc(JSON.writeValueAsString(Map.of("event", "CONNECTED", "data", Map.of()))));
+                writer.newLine();
+                writer.flush();
+            }
 
             while (reader.readLine() != null) {
                 // The event channel is server-push only. Client lines are reserved for future heartbeats.
@@ -214,10 +215,14 @@ public final class SocketServer {
                         Call call = CALLS.start(me, receiver, callType);
                         Map<String,Object> data = CallService.asMap(call);
 
-                        CONNECTIONS.publish(receiver, Map.of(
+                        boolean notified = CONNECTIONS.publish(receiver, Map.of(
                                 "event", "CALL_INCOMING",
                                 "data", data
                         ));
+                        if (!notified) {
+                            CALLS.markMissedIfRinging(call.id());
+                            throw new IllegalArgumentException("Le destinataire n'est plus joignable.");
+                        }
 
                         yield data;
                     }
@@ -283,10 +288,6 @@ public final class SocketServer {
 
                         long target = CALLS.signalTarget(me, callId, signalType, payload);
 
-                        if (!CONNECTIONS.isConnected(target)) {
-                            throw new IllegalArgumentException("L'autre participant n'est plus connecté.");
-                        }
-
                         Map<String,Object> data = Map.of(
                                 "callId", callId,
                                 "fromUserId", me,
@@ -294,10 +295,13 @@ public final class SocketServer {
                                 "payload", payload
                         );
 
-                        CONNECTIONS.publish(target, Map.of(
+                        boolean relayed = CONNECTIONS.publish(target, Map.of(
                                 "event", "CALL_SIGNAL",
                                 "data", data
                         ));
+                        if (!relayed) {
+                            throw new IllegalArgumentException("L'autre participant n'est plus joignable.");
+                        }
 
                         yield Map.of("sent", true);
                     }

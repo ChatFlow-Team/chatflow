@@ -27,6 +27,28 @@ public final class SocketService implements AutoCloseable {
     public Map<String,Object> sendMessage(String token,long id,String body)throws IOException{return transport.sendMessage(token,id,body);}
     public Map<String,Object> uploadAttachment(String token,long id,String name,String mime,String data)throws IOException{return transport.uploadAttachment(token,id,name,mime,data);}
     public Map<String,Object> downloadAttachment(String token,long blobId)throws IOException{return transport.downloadAttachment(token,blobId);}
+
+    public Map<String, Object> startCall(String token, long receiverId, String type) throws IOException {
+        return transport.startCall(token, receiverId, type);
+    }
+
+    public Map<String, Object> acceptCall(String token, long callId) throws IOException {
+        return transport.acceptCall(token, callId);
+    }
+
+    public Map<String, Object> rejectCall(String token, long callId) throws IOException {
+        return transport.rejectCall(token, callId);
+    }
+
+    public Map<String, Object> endCall(String token, long callId) throws IOException {
+        return transport.endCall(token, callId);
+    }
+
+    public Map<String, Object> signalCall(String token, long callId, String signalType, String payload)
+            throws IOException {
+        return transport.signalCall(token, callId, signalType, payload);
+    }
+
     @Override public void close(){transport.close();}
     public SocketClient.EventConnection listenEvents(String token, Consumer<Map<String,Object>> onEvent, Consumer<Exception> onError){return transport.listenEvents(token,onEvent,onError);}
 }

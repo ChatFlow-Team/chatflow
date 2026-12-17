@@ -8,6 +8,7 @@ import com.chaflow.server.model.Call;
 import java.sql.SQLException;
 import java.util.Map;
 import java.util.List;
+import java.util.Locale;
 
 /** Call use cases and validation. Media itself is peer-to-peer through WebRTC. */
 public final class CallService {
@@ -26,8 +27,9 @@ public final class CallService {
     public Call end(long actor, long id) throws SQLException { return dao.transition(id, actor, CallStatus.ENDED); }
     public long otherParticipant(long actor, long id) throws SQLException { return dao.otherParticipant(id, actor, false); }
     public List<Call> endActiveForUser(long userId) throws SQLException { return dao.endActiveForUser(userId); }
+    public void markMissedIfRinging(long callId) throws SQLException { dao.markMissedIfRinging(callId); }
     public long signalTarget(long actor, long id, String type, String payload) throws SQLException {
-        try { CallSignalType.valueOf(type == null ? "" : type.toUpperCase()); }
+        try { CallSignalType.valueOf(type == null ? "" : type.toUpperCase(Locale.ROOT)); }
         catch (IllegalArgumentException e) { throw new IllegalArgumentException("Unsupported call signal."); }
         if (payload == null || payload.isBlank() || payload.length() > 65536)
             throw new IllegalArgumentException("Invalid call signal payload.");

@@ -389,3 +389,152 @@ et la reprise après erreur avec deux clients et le vrai serveur Compose. Les er
 d’écriture locale sont injectées dans `AttachmentFilesTest` (écriture partielle,
 droits, dossier absent, publication et nettoyage impossibles) ; ces tests vérifient
 la conservation de l’original et l’absence de fichier final incomplet.
+
+### Sprint 4 — Protocole Socket des appels
+
+Le client envoie une commande par connexion TCP sur le port 5050. Les
+notifications arrivent sur la connexion persistante ouverte avec `EVENTS`
+et le jeton du compte. Côté Java, utiliser `SocketService.startCall` et
+`SocketService.listenEvents`. Le client attend l’événement `CONNECTED` pour
+confirmer que son canal d’événements est prêt. Les appels réseau de
+l’interface doivent rester hors du thread JavaFX.
+
+Sur le fil, les champs sont séparés par des tabulations et la trame se termine
+par un saut de ligne. Le premier champ est littéral. Chacun des autres champs
+est encodé en UTF-8 puis en Base64 URL sans remplissage.
+
+| Trame | Champs après le premier champ, avant encodage |
+| --- | --- |
+| `EVENTS` | Jeton de session. La connexion reste ouverte après `OK` et reçoit ensuite les événements. |
+| `CALL_START` | Jeton de l’appelant, identifiant numérique du destinataire, type `AUDIO` ou `VIDEO`. |
+| `CALL_ACCEPT` | Jeton du destinataire, `callId` reçu dans `CALL_INCOMING`. |
+| `CALL_REJECT` | Jeton du destinataire, `callId` reçu dans `CALL_INCOMING`. |
+| `CALL_END` | Jeton de l’un des deux participants, `callId` de l’appel. |
+| `CALL_SIGNAL` | Jeton de l’un des deux participants, `callId`, type du signal et contenu du signal. |
+| `OK` pour une commande d’état | Objet JSON décrivant l’appel et son nouvel état. |
+| `OK` pour `CALL_SIGNAL` | Objet JSON `{"sent":true}` après une écriture réussie vers l’autre participant. |
+| `ERROR` pour une commande d’appel | Message texte retourné au demandeur, remonté comme `SocketClient.ServerException`. |
+| `EVENT` | Objet JSON avec `event` et `data`. Les événements d’état contiennent l’objet d’appel. Pour `CALL_SIGNAL`, voir le contenu ci-dessous. |
+
+L’objet d’appel contient `callId`, `callerId`, `receiverId`, `type`,
+`status: "RINGING"` et `createdAt` (date ISO 8601). Le serveur déduit
+l’appelant de son jeton. Il exige une conversation privée commune et refuse
+notamment un destinataire indisponible, un appel vers soi-même, un type invalide
+ou un second appel actif pour l’un des participants.
+
+Seules les connexions d’événements du destinataire reçoivent `CALL_INCOMING`.
+L’appelant reçoit `OK` sur sa connexion de requête après l’écriture réussie de
+l’événement sur au moins une connexion du destinataire. Cette écriture ne
+constitue pas un accusé de réception applicatif. Si aucune écriture ne réussit,
+le serveur passe l’appel encore en sonnerie à `MISSED` et renvoie `ERROR`.
+Une coupure sur la connexion de requête peut laisser le résultat inconnu du
+client, qui ne doit donc pas renvoyer automatiquement la commande.
+
+Pour répondre à un appel, utiliser `SocketService.acceptCall` ou
+`SocketService.rejectCall`. Seul le destinataire peut décider, tant que l’appel
+est dans l’état `RINGING`. Une seconde décision ou une décision envoyée par
+l’appelant est rejetée avec `ERROR`. Le serveur exige que le canal d’événements
+de l’appelant soit connecté au moment du contrôle d’acceptation.
+
+Après enregistrement de la décision, le destinataire reçoit l’objet d’appel
+dans la réponse `OK`, avec `status: "ACCEPTED"` ou `status: "REJECTED"`.
+Le serveur publie l’objet correspondant à l’appelant sur son canal
+`EVENTS` avec `CALL_ACCEPTED` ou `CALL_REJECTED`. Une coupure de ce canal
+peut empêcher la réception de l’événement même si la décision est enregistrée.
+Un appel refusé ne bloque plus le démarrage d’un nouvel appel.
+
+L’appelant ou le destinataire peut terminer l’appel avec
+`SocketService.endCall`. Un appel en `ACCEPTED` passe à `ENDED`. La fin
+d’un appel encore en `RINGING` le fait passer à `MISSED`. Le participant
+qui envoie la commande reçoit l’état final dans la réponse `OK`. Le serveur
+publie aussi `CALL_ENDED` avec ce même objet sur les canaux `EVENTS` des
+deux participants connectés, y compris l’auteur de la commande. Une
+commande répétée ou émise par un tiers retourne `ERROR`. Les participants
+peuvent démarrer un nouvel appel après la transition.
+
+Une fois l’appel en `ACCEPTED`, chaque participant peut utiliser
+`SocketService.signalCall` pour envoyer une offre SDP (`OFFER`), une
+réponse SDP (`ANSWER`) ou un candidat ICE (`ICE_CANDIDATE`).
+Le contenu est une chaîne non vide et non blanche de 65 536 unités UTF-16
+maximum. Le serveur le relaie tel quel. Les clients doivent utiliser le même
+format de contenu, par exemple du SDP multiligne ou un candidat ICE sérialisé
+en JSON.
+
+Seul l’autre participant reçoit l’événement `CALL_SIGNAL` sur son canal
+`EVENTS`. Son champ `data` contient `callId`, `fromUserId` (déduit du
+jeton), `signalType` (en majuscules) et `payload`. Un appel qui n’est pas
+accepté, un expéditeur hors de l’appel, un signal invalide ou l’absence de
+connexion joignable chez l’autre participant entraîne une réponse `ERROR`.
+`{"sent":true}` confirme une écriture Socket côté serveur. La réception
+par le client et l’établissement d’une connexion média se vérifient séparément.
+
+#### Routage des événements et droits par appel
+
+Le jeton identifie le compte qui envoie la requête ou ouvre le canal `EVENTS`.
+Le serveur choisit les destinataires à partir de l’appel enregistré. Pour
+`CALL_START`, le destinataire demandé doit partager une conversation privée
+avec l’appelant. Ensuite, connaître un `callId` ou partager une conversation
+avec l’un des participants ne donne aucun droit sur cet appel.
+
+| Événement | Comptes qui le reçoivent sur leurs connexions `EVENTS` |
+| --- | --- |
+| `CALL_INCOMING` | Le destinataire de l’appel. |
+| `CALL_ACCEPTED`, `CALL_REJECTED` | L’appelant. |
+| `CALL_SIGNAL` | L’autre participant, déterminé à partir du compte émetteur. |
+| `CALL_ENDED` | Les deux participants encore joignables, y compris celui qui termine l’appel si son canal est ouvert. |
+
+Seul le destinataire peut accepter ou refuser. Chaque participant peut
+terminer l’appel et transmettre un signal dans les états prévus par le
+protocole. Un compte tiers reçoit `ERROR` s’il tente l’une de ces actions.
+
+#### Déconnexions et erreurs Socket
+
+Quand le serveur détecte la fermeture ou la rupture du dernier canal
+`EVENTS` d’un participant, il met fin à ses appels en cours. Un appel en
+`RINGING` passe à `MISSED` et un appel en `ACCEPTED` passe à `ENDED`.
+`CALL_ENDED` informe les participants encore joignables de l’état enregistré.
+Si le compte conserve un autre canal d’événements, l’appel continue.
+Le traitement dépend de la détection de la coupure par TCP. Une perte de réseau
+silencieuse peut donc prendre du temps à être détectée.
+
+Côté client, une fermeture inattendue du canal `EVENTS` est remontée au
+callback d’erreur de `listenEvents`. Après la fin de l’appel, les participants
+peuvent établir un nouvel appel lorsque le canal est de nouveau disponible.
+Les événements manqués pendant la coupure ne sont pas rejoués.
+
+Une coupure sur la connexion courte d’une commande est distincte de la perte
+du canal `EVENTS`. Une réponse `ERROR` du serveur produit une
+`SocketClient.ServerException`. Une réponse absente ou incomplète produit une
+`IOException` de transport. Dans ce dernier cas, la commande peut avoir été
+appliquée. Par exemple, si la réponse à `CALL_END` est perdue, le canal
+`EVENTS` encore ouvert peut recevoir `CALL_ENDED`. Le client ne doit pas
+relancer automatiquement la commande.
+
+#### Validation du cycle de bout en bout
+
+Le scénario `twoPeersCompleteACallAndCanCallAgain` utilise deux
+`SocketService` indépendants, un serveur TCP réel et un PostgreSQL isolé
+sous Docker. Il exécute le même parcours pour les types `AUDIO` et `VIDEO`.
+
+| Étape | Contrôle effectué |
+| --- | --- |
+| Démarrage | L’appelant reçoit `RINGING`. Le destinataire reçoit `CALL_INCOMING` avec les données du même appel. |
+| Acceptation et signalisation | Le destinataire reçoit `ACCEPTED` et l’appelant reçoit `CALL_ACCEPTED`. L’offre et la réponse transitent entre les deux clients. Les candidats ICE sont relayés dans les deux sens. |
+| Fin | L’appelant reçoit `ENDED`. Les deux clients reçoivent `CALL_ENDED`, le serveur refuse les signaux tardifs et aucun appel actif ne reste en base. |
+| Nouvel appel en sens inverse | L’ancien destinataire appelle à son tour. Le nouvel appel possède un autre identifiant. Le refus déclenche `CALL_REJECTED` et libère à nouveau les participants. |
+
+La suite contient aussi les scénarios ciblés de routage à trois clients et de
+coupure TCP. Le test de bout en bout porte sur la signalisation Java Socket,
+avec des données SDP et ICE de test. Le transport audio et vidéo, les
+périphériques et l’interface JavaFX relèvent de validations séparées.
+
+Résultat de la validation locale du 17 décembre 2026. Les deux cycles ont
+réussi. Maven a terminé avec 55 tests réussis, dont les 16 scénarios Socket
+d’appel. Le scénario graphique JavaFX à activation explicite était désactivé.
+
+Utiliser JDK 21 et démarrer Docker avant de lancer les tests.
+
+```bash
+mvn -B -Dapi.version=1.44 -Dtest=CallSocketIntegrationTest test
+mvn -B -Dapi.version=1.44 clean verify
+```
