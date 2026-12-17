@@ -468,7 +468,29 @@ connexion joignable chez l’autre participant entraîne une réponse `ERROR`.
 `{"sent":true}` confirme une écriture Socket côté serveur. La réception
 par le client et l’établissement d’une connexion média se vérifient séparément.
 
+#### Routage des événements et droits par appel
+
+Le jeton identifie le compte qui envoie la requête ou ouvre le canal `EVENTS`.
+Le serveur choisit les destinataires à partir de l’appel enregistré. Pour
+`CALL_START`, le destinataire demandé doit partager une conversation privée
+avec l’appelant. Ensuite, connaître un `callId` ou partager une conversation
+avec l’un des participants ne donne aucun droit sur cet appel.
+
+| Événement | Comptes qui le reçoivent sur leurs connexions `EVENTS` |
+| --- | --- |
+| `CALL_INCOMING` | Le destinataire de l’appel. |
+| `CALL_ACCEPTED`, `CALL_REJECTED` | L’appelant. |
+| `CALL_SIGNAL` | L’autre participant, déterminé à partir du compte émetteur. |
+| `CALL_ENDED` | Les deux participants encore joignables, y compris celui qui termine l’appel si son canal est ouvert. |
+
+Seul le destinataire peut accepter ou refuser. Chaque participant peut
+terminer l’appel et transmettre un signal dans les états prévus par le
+protocole. Un compte tiers reçoit `ERROR` s’il tente l’une de ces actions.
+
 Le test couvre le serveur TCP et PostgreSQL dans un conteneur de test isolé.
+Le scénario à trois clients vérifie aussi que le tiers reçoit un message
+ordinaire sur son canal d’événements après le cycle d’appel, sans y avoir reçu
+de notification d’appel.
 Utiliser JDK 21 et démarrer Docker avant de le lancer.
 
 ```bash

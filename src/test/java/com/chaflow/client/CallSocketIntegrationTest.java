@@ -227,6 +227,52 @@ class CallSocketIntegrationTest {
         assertEquals(payload, data.get("payload"));
     }
 
+    @Test void callEventsAndActionsAreRestrictedToTheParticipants() throws Exception {
+        try (Peer alice = new Peer(); Peer bob = new Peer(); Peer observer = new Peer()) {
+            alice.service.openDirect(alice.token(), bob.id());
+            long observerConversation = alice.service.openDirect(alice.token(), observer.id());
+            var ringing = alice.service.startCall(alice.token(), bob.id(), "AUDIO");
+            assertEquals(Map.of("event", "CALL_INCOMING", "data", ringing), bob.nextEvent());
+            long callId = ((Number) ringing.get("callId")).longValue();
+
+            assertThrows(SocketClient.ServerException.class,
+                    () -> observer.service.acceptCall(observer.token(), callId));
+            assertThrows(SocketClient.ServerException.class,
+                    () -> observer.service.rejectCall(observer.token(), callId));
+            assertThrows(SocketClient.ServerException.class,
+                    () -> observer.service.endCall(observer.token(), callId));
+
+            var accepted = bob.service.acceptCall(bob.token(), callId);
+            assertEquals("ACCEPTED", accepted.get("status"));
+            assertEquals(Map.of("event", "CALL_ACCEPTED", "data", accepted), alice.nextEvent());
+
+            assertThrows(SocketClient.ServerException.class,
+                    () -> observer.service.signalCall(observer.token(), callId, "OFFER", "v=0\r\n"));
+            assertThrows(SocketClient.ServerException.class,
+                    () -> observer.service.endCall(observer.token(), callId));
+            assertRelayed(alice, bob, callId, "OFFER", "v=0\r\n");
+
+            var ended = bob.service.endCall(bob.token(), callId);
+            assertEquals("ENDED", ended.get("status"));
+            assertEquals(Map.of("event", "CALL_ENDED", "data", ended), alice.nextEvent());
+            assertEquals(Map.of("event", "CALL_ENDED", "data", ended), bob.nextEvent());
+
+            var next = alice.service.startCall(alice.token(), bob.id(), "VIDEO");
+            assertEquals(Map.of("event", "CALL_INCOMING", "data", next), bob.nextEvent());
+            var rejected = bob.service.rejectCall(bob.token(), ((Number) next.get("callId")).longValue());
+            assertEquals("REJECTED", rejected.get("status"));
+            assertEquals(Map.of("event", "CALL_REJECTED", "data", rejected), alice.nextEvent());
+
+            // A regular message proves that the observer's event channel stayed live.
+            // All preceding call events were published synchronously before this request.
+            alice.service.sendMessage(alice.token(), observerConversation, "Contrôle du canal du tiers");
+            var observerEvent = observer.nextEvent();
+            assertEquals("MESSAGE_RECEIVED", observerEvent.get("event"));
+            var data = assertInstanceOf(Map.class, observerEvent.get("data"));
+            assertEquals(observerConversation, assertInstanceOf(Number.class, data.get("conversationId")).longValue());
+        }
+    }
+
     @Test void offlineReceiverCannotBeCalled() throws Exception {
         try (Peer alice = new Peer(); Peer bob = new Peer()) {
             alice.service.openDirect(alice.token(), bob.id());
