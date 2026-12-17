@@ -390,7 +390,7 @@ d’écriture locale sont injectées dans `AttachmentFilesTest` (écriture parti
 droits, dossier absent, publication et nettoyage impossibles) ; ces tests vérifient
 la conservation de l’original et l’absence de fichier final incomplet.
 
-### Sprint 4 — Protocole Socket des appels, premier lot
+### Sprint 4 — Protocole Socket des appels
 
 Le client envoie une commande par connexion TCP sur le port 5050. Les
 notifications arrivent sur la connexion persistante ouverte avec `EVENTS`
@@ -407,9 +407,11 @@ est encodé en UTF-8 puis en Base64 URL sans remplissage.
 | --- | --- |
 | `EVENTS` | Jeton de session. La connexion reste ouverte après `OK` et reçoit ensuite les événements. |
 | `CALL_START` | Jeton de l’appelant, identifiant numérique du destinataire, type `AUDIO` ou `VIDEO`. |
-| `OK` pour `CALL_START` | Objet JSON décrivant l’appel créé. |
-| `ERROR` pour `CALL_START` | Message texte retourné au demandeur, remonté comme `SocketClient.ServerException`. |
-| `EVENT` | Objet JSON avec `event: "CALL_INCOMING"` et `data` contenant le même objet d’appel que la réponse. |
+| `CALL_ACCEPT` | Jeton du destinataire, `callId` reçu dans `CALL_INCOMING`. |
+| `CALL_REJECT` | Jeton du destinataire, `callId` reçu dans `CALL_INCOMING`. |
+| `OK` pour une commande d’appel | Objet JSON décrivant l’appel et son nouvel état. |
+| `ERROR` pour une commande d’appel | Message texte retourné au demandeur, remonté comme `SocketClient.ServerException`. |
+| `EVENT` | Objet JSON avec `event` (`CALL_INCOMING`, `CALL_ACCEPTED` ou `CALL_REJECTED`) et `data` contenant le même objet d’appel que la réponse. |
 
 L’objet d’appel contient `callId`, `callerId`, `receiverId`, `type`,
 `status: "RINGING"` et `createdAt` (date ISO 8601). Le serveur déduit
@@ -424,6 +426,19 @@ constitue pas un accusé de réception applicatif. Si aucune écriture ne réuss
 le serveur passe l’appel encore en sonnerie à `MISSED` et renvoie `ERROR`.
 Une coupure sur la connexion de requête peut laisser le résultat inconnu du
 client, qui ne doit donc pas renvoyer automatiquement la commande.
+
+Pour répondre à un appel, utiliser `SocketService.acceptCall` ou
+`SocketService.rejectCall`. Seul le destinataire peut décider, tant que l’appel
+est dans l’état `RINGING`. Une seconde décision ou une décision envoyée par
+l’appelant est rejetée avec `ERROR`. Le serveur exige que le canal d’événements
+de l’appelant soit connecté au moment du contrôle d’acceptation.
+
+Après enregistrement de la décision, le destinataire reçoit l’objet d’appel
+dans la réponse `OK`, avec `status: "ACCEPTED"` ou `status: "REJECTED"`.
+Le serveur publie l’objet correspondant à l’appelant sur son canal
+`EVENTS` avec `CALL_ACCEPTED` ou `CALL_REJECTED`. Une coupure de ce canal
+peut empêcher la réception de l’événement même si la décision est enregistrée.
+Un appel refusé ne bloque plus le démarrage d’un nouvel appel.
 
 Le test couvre le serveur TCP et PostgreSQL dans un conteneur de test isolé.
 Utiliser JDK 21 et démarrer Docker avant de le lancer.

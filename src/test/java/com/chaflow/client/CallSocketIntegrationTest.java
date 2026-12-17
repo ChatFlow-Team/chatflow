@@ -92,6 +92,54 @@ class CallSocketIntegrationTest {
         }
     }
 
+    @Test void receiverAcceptsAndOnlyCallerGetsAcceptedEvent() throws Exception {
+        try (Peer alice = new Peer(); Peer bob = new Peer()) {
+            alice.service.openDirect(alice.token(), bob.id());
+            var ringing = alice.service.startCall(alice.token(), bob.id(), "AUDIO");
+            assertEquals(Map.of("event", "CALL_INCOMING", "data", ringing), bob.nextEvent());
+            long callId = ((Number) ringing.get("callId")).longValue();
+
+            assertThrows(SocketClient.ServerException.class, () -> alice.service.acceptCall(alice.token(), callId));
+
+            var accepted = bob.service.acceptCall(bob.token(), callId);
+            var expected = new java.util.HashMap<>(ringing);
+            expected.put("status", "ACCEPTED");
+            assertEquals(expected, accepted);
+            assertEquals(Map.of("event", "CALL_ACCEPTED", "data", accepted), alice.nextEvent());
+
+            assertThrows(SocketClient.ServerException.class, () -> bob.service.acceptCall(bob.token(), callId));
+            assertThrows(SocketClient.ServerException.class, () -> bob.service.rejectCall(bob.token(), callId));
+            assertNull(alice.events.poll(300, TimeUnit.MILLISECONDS));
+            assertNull(bob.events.poll(300, TimeUnit.MILLISECONDS));
+        }
+    }
+
+    @Test void receiverRejectsAndCallerCanStartANewCall() throws Exception {
+        try (Peer alice = new Peer(); Peer bob = new Peer()) {
+            alice.service.openDirect(alice.token(), bob.id());
+            var ringing = alice.service.startCall(alice.token(), bob.id(), "VIDEO");
+            assertEquals(Map.of("event", "CALL_INCOMING", "data", ringing), bob.nextEvent());
+            long callId = ((Number) ringing.get("callId")).longValue();
+
+            assertThrows(SocketClient.ServerException.class, () -> alice.service.rejectCall(alice.token(), callId));
+
+            var rejected = bob.service.rejectCall(bob.token(), callId);
+            var expected = new java.util.HashMap<>(ringing);
+            expected.put("status", "REJECTED");
+            assertEquals(expected, rejected);
+            assertEquals(Map.of("event", "CALL_REJECTED", "data", rejected), alice.nextEvent());
+
+            assertThrows(SocketClient.ServerException.class, () -> bob.service.rejectCall(bob.token(), callId));
+            assertThrows(SocketClient.ServerException.class, () -> bob.service.acceptCall(bob.token(), callId));
+            assertNull(alice.events.poll(300, TimeUnit.MILLISECONDS));
+
+            var next = alice.service.startCall(alice.token(), bob.id(), "VIDEO");
+            assertNotEquals(ringing.get("callId"), next.get("callId"));
+            assertEquals("RINGING", next.get("status"));
+            assertEquals(Map.of("event", "CALL_INCOMING", "data", next), bob.nextEvent());
+        }
+    }
+
     @Test void offlineReceiverCannotBeCalled() throws Exception {
         try (Peer alice = new Peer(); Peer bob = new Peer()) {
             alice.service.openDirect(alice.token(), bob.id());

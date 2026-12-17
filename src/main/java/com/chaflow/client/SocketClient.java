@@ -93,6 +93,14 @@ public final class SocketClient implements AutoCloseable {
         return object("CALL_START", token, Long.toString(receiverId), type);
     }
 
+    public Map<String, Object> acceptCall(String token, long callId) throws IOException {
+        return object("CALL_ACCEPT", token, Long.toString(callId));
+    }
+
+    public Map<String, Object> rejectCall(String token, long callId) throws IOException {
+        return object("CALL_REJECT", token, Long.toString(callId));
+    }
+
     public Map<String, Object> uploadAttachment(String token, long conversation, String filename,
                                                String contentType, String base64Data) throws IOException {
         return object("UPLOAD_ATTACHMENT", token, Long.toString(conversation), filename, contentType, base64Data);
