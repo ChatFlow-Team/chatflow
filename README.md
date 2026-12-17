@@ -409,9 +409,10 @@ est encodé en UTF-8 puis en Base64 URL sans remplissage.
 | `CALL_START` | Jeton de l’appelant, identifiant numérique du destinataire, type `AUDIO` ou `VIDEO`. |
 | `CALL_ACCEPT` | Jeton du destinataire, `callId` reçu dans `CALL_INCOMING`. |
 | `CALL_REJECT` | Jeton du destinataire, `callId` reçu dans `CALL_INCOMING`. |
+| `CALL_END` | Jeton de l’un des deux participants, `callId` de l’appel. |
 | `OK` pour une commande d’appel | Objet JSON décrivant l’appel et son nouvel état. |
 | `ERROR` pour une commande d’appel | Message texte retourné au demandeur, remonté comme `SocketClient.ServerException`. |
-| `EVENT` | Objet JSON avec `event` (`CALL_INCOMING`, `CALL_ACCEPTED` ou `CALL_REJECTED`) et `data` contenant le même objet d’appel que la réponse. |
+| `EVENT` | Objet JSON avec `event` (`CALL_INCOMING`, `CALL_ACCEPTED`, `CALL_REJECTED` ou `CALL_ENDED`) et `data` contenant l’objet d’appel. |
 
 L’objet d’appel contient `callId`, `callerId`, `receiverId`, `type`,
 `status: "RINGING"` et `createdAt` (date ISO 8601). Le serveur déduit
@@ -439,6 +440,15 @@ Le serveur publie l’objet correspondant à l’appelant sur son canal
 `EVENTS` avec `CALL_ACCEPTED` ou `CALL_REJECTED`. Une coupure de ce canal
 peut empêcher la réception de l’événement même si la décision est enregistrée.
 Un appel refusé ne bloque plus le démarrage d’un nouvel appel.
+
+L’appelant ou le destinataire peut terminer l’appel avec
+`SocketService.endCall`. Un appel en `ACCEPTED` passe à `ENDED`. La fin
+d’un appel encore en `RINGING` le fait passer à `MISSED`. Le participant
+qui envoie la commande reçoit l’état final dans la réponse `OK`. Le serveur
+publie aussi `CALL_ENDED` avec ce même objet sur les canaux `EVENTS` des
+deux participants connectés, y compris l’auteur de la commande. Une
+commande répétée ou émise par un tiers retourne `ERROR`. Les participants
+peuvent démarrer un nouvel appel après la transition.
 
 Le test couvre le serveur TCP et PostgreSQL dans un conteneur de test isolé.
 Utiliser JDK 21 et démarrer Docker avant de le lancer.

@@ -17,6 +17,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.testcontainers.containers.PostgreSQLContainer;
@@ -137,6 +138,48 @@ class CallSocketIntegrationTest {
             assertNotEquals(ringing.get("callId"), next.get("callId"));
             assertEquals("RINGING", next.get("status"));
             assertEquals(Map.of("event", "CALL_INCOMING", "data", next), bob.nextEvent());
+        }
+    }
+
+    @ParameterizedTest(name = "{0} termine un appel {1} et obtient {2}")
+    @CsvSource({
+            "appelant, ACCEPTED, ENDED",
+            "destinataire, ACCEPTED, ENDED",
+            "appelant, RINGING, MISSED",
+            "destinataire, RINGING, MISSED"
+    })
+    void eitherParticipantCanEndTheCall(String endingRole, String initialStatus, String finalStatus) throws Exception {
+        try (Peer alice = new Peer(); Peer bob = new Peer()) {
+            alice.service.openDirect(alice.token(), bob.id());
+            var ringing = alice.service.startCall(alice.token(), bob.id(), "AUDIO");
+            assertEquals(Map.of("event", "CALL_INCOMING", "data", ringing), bob.nextEvent());
+            long callId = ((Number) ringing.get("callId")).longValue();
+
+            if ("ACCEPTED".equals(initialStatus)) {
+                var accepted = bob.service.acceptCall(bob.token(), callId);
+                assertEquals("ACCEPTED", accepted.get("status"));
+                assertEquals(Map.of("event", "CALL_ACCEPTED", "data", accepted), alice.nextEvent());
+            }
+
+            Peer ending = "appelant".equals(endingRole) ? alice : bob;
+            Peer other = ending == alice ? bob : alice;
+            var ended = ending.service.endCall(ending.token(), callId);
+            var expected = new java.util.HashMap<>(ringing);
+            expected.put("status", finalStatus);
+            assertEquals(expected, ended);
+
+            var event = Map.of("event", "CALL_ENDED", "data", ended);
+            assertEquals(event, alice.nextEvent());
+            assertEquals(event, bob.nextEvent());
+
+            assertThrows(SocketClient.ServerException.class, () -> other.service.endCall(other.token(), callId));
+            assertEquals(0, activeCalls(alice.id()));
+
+            var next = alice.service.startCall(alice.token(), bob.id(), "AUDIO");
+            assertNotEquals(callId, ((Number) next.get("callId")).longValue());
+            assertEquals("RINGING", next.get("status"));
+            assertEquals(Map.of("event", "CALL_INCOMING", "data", next), bob.nextEvent());
+            assertNull(alice.events.poll(300, TimeUnit.MILLISECONDS));
         }
     }
 
