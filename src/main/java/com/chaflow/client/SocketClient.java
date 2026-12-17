@@ -105,6 +105,11 @@ public final class SocketClient implements AutoCloseable {
         return object("CALL_END", token, Long.toString(callId));
     }
 
+    public Map<String, Object> signalCall(String token, long callId, String signalType, String payload)
+            throws IOException {
+        return object("CALL_SIGNAL", token, Long.toString(callId), signalType, payload);
+    }
+
     public Map<String, Object> uploadAttachment(String token, long conversation, String filename,
                                                String contentType, String base64Data) throws IOException {
         return object("UPLOAD_ATTACHMENT", token, Long.toString(conversation), filename, contentType, base64Data);

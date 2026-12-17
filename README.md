@@ -410,9 +410,11 @@ est encodé en UTF-8 puis en Base64 URL sans remplissage.
 | `CALL_ACCEPT` | Jeton du destinataire, `callId` reçu dans `CALL_INCOMING`. |
 | `CALL_REJECT` | Jeton du destinataire, `callId` reçu dans `CALL_INCOMING`. |
 | `CALL_END` | Jeton de l’un des deux participants, `callId` de l’appel. |
-| `OK` pour une commande d’appel | Objet JSON décrivant l’appel et son nouvel état. |
+| `CALL_SIGNAL` | Jeton de l’un des deux participants, `callId`, type du signal et contenu du signal. |
+| `OK` pour une commande d’état | Objet JSON décrivant l’appel et son nouvel état. |
+| `OK` pour `CALL_SIGNAL` | Objet JSON `{"sent":true}` après une écriture réussie vers l’autre participant. |
 | `ERROR` pour une commande d’appel | Message texte retourné au demandeur, remonté comme `SocketClient.ServerException`. |
-| `EVENT` | Objet JSON avec `event` (`CALL_INCOMING`, `CALL_ACCEPTED`, `CALL_REJECTED` ou `CALL_ENDED`) et `data` contenant l’objet d’appel. |
+| `EVENT` | Objet JSON avec `event` et `data`. Les événements d’état contiennent l’objet d’appel. Pour `CALL_SIGNAL`, voir le contenu ci-dessous. |
 
 L’objet d’appel contient `callId`, `callerId`, `receiverId`, `type`,
 `status: "RINGING"` et `createdAt` (date ISO 8601). Le serveur déduit
@@ -449,6 +451,22 @@ publie aussi `CALL_ENDED` avec ce même objet sur les canaux `EVENTS` des
 deux participants connectés, y compris l’auteur de la commande. Une
 commande répétée ou émise par un tiers retourne `ERROR`. Les participants
 peuvent démarrer un nouvel appel après la transition.
+
+Une fois l’appel en `ACCEPTED`, chaque participant peut utiliser
+`SocketService.signalCall` pour envoyer une offre SDP (`OFFER`), une
+réponse SDP (`ANSWER`) ou un candidat ICE (`ICE_CANDIDATE`).
+Le contenu est une chaîne non vide et non blanche de 65 536 unités UTF-16
+maximum. Le serveur le relaie tel quel. Les clients doivent utiliser le même
+format de contenu, par exemple du SDP multiligne ou un candidat ICE sérialisé
+en JSON.
+
+Seul l’autre participant reçoit l’événement `CALL_SIGNAL` sur son canal
+`EVENTS`. Son champ `data` contient `callId`, `fromUserId` (déduit du
+jeton), `signalType` (en majuscules) et `payload`. Un appel qui n’est pas
+accepté, un expéditeur hors de l’appel, un signal invalide ou l’absence de
+connexion joignable chez l’autre participant entraîne une réponse `ERROR`.
+`{"sent":true}` confirme une écriture Socket côté serveur. La réception
+par le client et l’établissement d’une connexion média se vérifient séparément.
 
 Le test couvre le serveur TCP et PostgreSQL dans un conteneur de test isolé.
 Utiliser JDK 21 et démarrer Docker avant de le lancer.

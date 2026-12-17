@@ -44,6 +44,11 @@ public final class SocketService implements AutoCloseable {
         return transport.endCall(token, callId);
     }
 
+    public Map<String, Object> signalCall(String token, long callId, String signalType, String payload)
+            throws IOException {
+        return transport.signalCall(token, callId, signalType, payload);
+    }
+
     @Override public void close(){transport.close();}
     public SocketClient.EventConnection listenEvents(String token, Consumer<Map<String,Object>> onEvent, Consumer<Exception> onError){return transport.listenEvents(token,onEvent,onError);}
 }

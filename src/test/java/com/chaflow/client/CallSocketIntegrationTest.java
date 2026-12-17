@@ -183,6 +183,50 @@ class CallSocketIntegrationTest {
         }
     }
 
+    @Test void acceptedCallRelaysOfferAnswerAndCandidatesBetweenPeers() throws Exception {
+        try (Peer alice = new Peer(); Peer bob = new Peer()) {
+            alice.service.openDirect(alice.token(), bob.id());
+            var ringing = alice.service.startCall(alice.token(), bob.id(), "AUDIO");
+            assertEquals(Map.of("event", "CALL_INCOMING", "data", ringing), bob.nextEvent());
+            long callId = ((Number) ringing.get("callId")).longValue();
+            String offer = "v=0\r\ns=Offre de test\r\na=sendrecv\r\n";
+            assertThrows(SocketClient.ServerException.class,
+                    () -> alice.service.signalCall(alice.token(), callId, "OFFER", offer));
+
+            var accepted = bob.service.acceptCall(bob.token(), callId);
+            assertEquals(Map.of("event", "CALL_ACCEPTED", "data", accepted), alice.nextEvent());
+
+            assertRelayed(alice, bob, callId, "OFFER", offer);
+            assertRelayed(bob, alice, callId, "ANSWER", "v=0\r\ns=Réponse de test\r\na=sendrecv\r\n");
+            assertRelayed(alice, bob, callId, "ICE_CANDIDATE",
+                    "{\"candidate\":\"candidate:1 1 UDP 2122260223 192.0.2.1 5000 typ host\",\"sdpMid\":\"0\"}");
+            assertRelayed(bob, alice, callId, "ICE_CANDIDATE",
+                    "{\"candidate\":\"candidate:2 1 UDP 2122260223 192.0.2.2 5001 typ host\",\"sdpMid\":\"0\"}");
+
+            assertThrows(SocketClient.ServerException.class,
+                    () -> alice.service.signalCall(alice.token(), callId, "UNKNOWN", offer));
+            var ended = alice.service.endCall(alice.token(), callId);
+            assertEquals(Map.of("event", "CALL_ENDED", "data", ended), alice.nextEvent());
+            assertEquals(Map.of("event", "CALL_ENDED", "data", ended), bob.nextEvent());
+            assertThrows(SocketClient.ServerException.class,
+                    () -> bob.service.signalCall(bob.token(), callId, "ANSWER", offer));
+            assertNull(alice.events.poll(300, TimeUnit.MILLISECONDS));
+            assertNull(bob.events.poll(300, TimeUnit.MILLISECONDS));
+        }
+    }
+
+    private static void assertRelayed(Peer sender, Peer receiver, long callId, String type, String payload)
+            throws Exception {
+        assertEquals(Map.of("sent", true), sender.service.signalCall(sender.token(), callId, type, payload));
+        var event = receiver.nextEvent();
+        assertEquals("CALL_SIGNAL", event.get("event"));
+        var data = assertInstanceOf(Map.class, event.get("data"));
+        assertEquals(callId, assertInstanceOf(Number.class, data.get("callId")).longValue());
+        assertEquals(sender.id(), assertInstanceOf(Number.class, data.get("fromUserId")).longValue());
+        assertEquals(type, data.get("signalType"));
+        assertEquals(payload, data.get("payload"));
+    }
+
     @Test void offlineReceiverCannotBeCalled() throws Exception {
         try (Peer alice = new Peer(); Peer bob = new Peer()) {
             alice.service.openDirect(alice.token(), bob.id());

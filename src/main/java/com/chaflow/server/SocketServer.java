@@ -288,10 +288,6 @@ public final class SocketServer {
 
                         long target = CALLS.signalTarget(me, callId, signalType, payload);
 
-                        if (!CONNECTIONS.isConnected(target)) {
-                            throw new IllegalArgumentException("L'autre participant n'est plus connecté.");
-                        }
-
                         Map<String,Object> data = Map.of(
                                 "callId", callId,
                                 "fromUserId", me,
@@ -299,10 +295,13 @@ public final class SocketServer {
                                 "payload", payload
                         );
 
-                        CONNECTIONS.publish(target, Map.of(
+                        boolean relayed = CONNECTIONS.publish(target, Map.of(
                                 "event", "CALL_SIGNAL",
                                 "data", data
                         ));
+                        if (!relayed) {
+                            throw new IllegalArgumentException("L'autre participant n'est plus joignable.");
+                        }
 
                         yield Map.of("sent", true);
                     }
