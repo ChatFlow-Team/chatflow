@@ -487,6 +487,29 @@ Seul le destinataire peut accepter ou refuser. Chaque participant peut
 terminer l’appel et transmettre un signal dans les états prévus par le
 protocole. Un compte tiers reçoit `ERROR` s’il tente l’une de ces actions.
 
+#### Déconnexions et erreurs Socket
+
+Quand le serveur détecte la fermeture ou la rupture du dernier canal
+`EVENTS` d’un participant, il met fin à ses appels en cours. Un appel en
+`RINGING` passe à `MISSED` et un appel en `ACCEPTED` passe à `ENDED`.
+`CALL_ENDED` informe les participants encore joignables de l’état enregistré.
+Si le compte conserve un autre canal d’événements, l’appel continue.
+Le traitement dépend de la détection de la coupure par TCP. Une perte de réseau
+silencieuse peut donc prendre du temps à être détectée.
+
+Côté client, une fermeture inattendue du canal `EVENTS` est remontée au
+callback d’erreur de `listenEvents`. Après la fin de l’appel, les participants
+peuvent établir un nouvel appel lorsque le canal est de nouveau disponible.
+Les événements manqués pendant la coupure ne sont pas rejoués.
+
+Une coupure sur la connexion courte d’une commande est distincte de la perte
+du canal `EVENTS`. Une réponse `ERROR` du serveur produit une
+`SocketClient.ServerException`. Une réponse absente ou incomplète produit une
+`IOException` de transport. Dans ce dernier cas, la commande peut avoir été
+appliquée. Par exemple, si la réponse à `CALL_END` est perdue, le canal
+`EVENTS` encore ouvert peut recevoir `CALL_ENDED`. Le client ne doit pas
+relancer automatiquement la commande.
+
 Le test couvre le serveur TCP et PostgreSQL dans un conteneur de test isolé.
 Le scénario à trois clients vérifie aussi que le tiers reçoit un message
 ordinaire sur son canal d’événements après le cycle d’appel, sans y avoir reçu

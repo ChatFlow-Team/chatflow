@@ -1,14 +1,19 @@
 package com.chaflow.client;
 
 import com.chaflow.client.service.SocketService;
+import com.chaflow.shared.SocketFrames;
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.net.ConnectException;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.util.Base64;
 import java.util.Map;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -273,6 +278,85 @@ class CallSocketIntegrationTest {
         }
     }
 
+    @ParameterizedTest(name = "Perte du canal en état {0} → {1}")
+    @CsvSource({"RINGING, MISSED", "ACCEPTED, ENDED"})
+    void lastEventConnectionResetEndsTheCall(String initialStatus, String finalStatus) throws Exception {
+        try (Peer alice = new Peer(); Peer bob = new Peer(false)) {
+            alice.service.openDirect(alice.token(), bob.id());
+            Map<String, Object> started;
+            long callId;
+            try (var events = new Socket("127.0.0.1", port)) {
+                events.setSoTimeout(5000);
+                // Closing with SO_LINGER=0 aborts this TCP connection with a reset.
+                events.setSoLinger(true, 0);
+                String token = Base64.getUrlEncoder().withoutPadding()
+                        .encodeToString(bob.token().getBytes(StandardCharsets.UTF_8));
+                events.getOutputStream().write(("EVENTS\t" + token + "\n").getBytes(StandardCharsets.UTF_8));
+                var frames = new BufferedReader(new InputStreamReader(events.getInputStream(), StandardCharsets.UTF_8));
+                assertTrue(SocketFrames.read(frames).startsWith("OK\t"));
+                assertTrue(SocketFrames.read(frames).startsWith("EVENT\t"));
+
+                started = alice.service.startCall(alice.token(), bob.id(), "AUDIO");
+                callId = ((Number) started.get("callId")).longValue();
+                assertTrue(SocketFrames.read(frames).startsWith("EVENT\t"));
+                if ("ACCEPTED".equals(initialStatus)) {
+                    var accepted = bob.service.acceptCall(bob.token(), callId);
+                    assertEquals("ACCEPTED", accepted.get("status"));
+                    assertEquals(Map.of("event", "CALL_ACCEPTED", "data", accepted), alice.nextEvent());
+                }
+            }
+
+            var expected = new java.util.HashMap<>(started);
+            expected.put("status", finalStatus);
+            assertEquals(Map.of("event", "CALL_ENDED", "data", expected), alice.nextEvent());
+            assertEquals(0, activeCalls(alice.id()));
+            assertThrows(SocketClient.ServerException.class,
+                    () -> alice.service.signalCall(alice.token(), callId, "OFFER", "v=0\r\n"));
+            assertThrows(SocketClient.ServerException.class,
+                    () -> alice.service.startCall(alice.token(), bob.id(), "AUDIO"));
+
+            bob.connectEvents();
+            var next = alice.service.startCall(alice.token(), bob.id(), "AUDIO");
+            assertNotEquals(callId, ((Number) next.get("callId")).longValue());
+            assertEquals(Map.of("event", "CALL_INCOMING", "data", next), bob.nextEvent());
+        }
+    }
+
+    @Test void lostCallEndResponseIsATransportErrorAndPeerStillSeesTheEnd() throws Exception {
+        try (Peer alice = new Peer(); Peer bob = new Peer();
+             var relay = new ServerSocket(0); var executor = Executors.newSingleThreadExecutor();
+             var interrupted = new SocketService(new SocketClient("127.0.0.1", relay.getLocalPort()))) {
+            relay.setSoTimeout(5000);
+            alice.service.openDirect(alice.token(), bob.id());
+            var ringing = alice.service.startCall(alice.token(), bob.id(), "AUDIO");
+            assertEquals(Map.of("event", "CALL_INCOMING", "data", ringing), bob.nextEvent());
+            long callId = ((Number) ringing.get("callId")).longValue();
+            var accepted = bob.service.acceptCall(bob.token(), callId);
+            assertEquals(Map.of("event", "CALL_ACCEPTED", "data", accepted), alice.nextEvent());
+
+            var reply = executor.submit(() -> {
+                try (var client = relay.accept(); var server = new Socket("127.0.0.1", port)) {
+                    client.setSoTimeout(5000);
+                    server.setSoTimeout(5000);
+                    var request = new BufferedReader(new InputStreamReader(client.getInputStream(), StandardCharsets.UTF_8));
+                    var response = new BufferedReader(new InputStreamReader(server.getInputStream(), StandardCharsets.UTF_8));
+                    server.getOutputStream().write((SocketFrames.read(request) + "\n").getBytes(StandardCharsets.UTF_8));
+                    // Read the real server response, then close without delivering it.
+                    return SocketFrames.read(response);
+                }
+            });
+            var error = assertThrows(IOException.class, () -> interrupted.endCall(bob.token(), callId));
+            assertFalse(error instanceof SocketClient.ServerException);
+            assertTrue(reply.get(5, TimeUnit.SECONDS).startsWith("OK\t"));
+
+            var expected = new java.util.HashMap<>(ringing);
+            expected.put("status", "ENDED");
+            assertEquals(Map.of("event", "CALL_ENDED", "data", expected), alice.nextEvent());
+            assertEquals(Map.of("event", "CALL_ENDED", "data", expected), bob.nextEvent());
+            assertEquals(0, activeCalls(alice.id()));
+        }
+    }
+
     @Test void offlineReceiverCannotBeCalled() throws Exception {
         try (Peer alice = new Peer(); Peer bob = new Peer()) {
             alice.service.openDirect(alice.token(), bob.id());
@@ -344,13 +428,16 @@ class CallSocketIntegrationTest {
         final SocketClient.AuthResult account;
 
         Peer() throws Exception {
+            this(true);
+        }
+
+        Peer(boolean subscribe) throws Exception {
             int n = ACCOUNT_NUMBER.incrementAndGet();
             account = service.register("+21274100%04d".formatted(n), "call_s4_" + n,
                     "Call Test " + n, "ChatFlow123!");
             try {
                 assertTrue(account.successful(), account.message());
-                service.listenEvents(token(), events::add, events::add);
-                assertEquals("CONNECTED", nextEvent().get("event"));
+                if (subscribe) connectEvents();
             } catch (Exception | AssertionError error) {
                 close();
                 throw error;
@@ -359,6 +446,12 @@ class CallSocketIntegrationTest {
 
         long id() { return account.userId(); }
         String token() { return account.token(); }
+
+        SocketClient.EventConnection connectEvents() throws InterruptedException {
+            var connection = service.listenEvents(token(), events::add, events::add);
+            assertEquals("CONNECTED", nextEvent().get("event"));
+            return connection;
+        }
 
         Map<?, ?> nextEvent() throws InterruptedException {
             Object event = events.poll(5, TimeUnit.SECONDS);
