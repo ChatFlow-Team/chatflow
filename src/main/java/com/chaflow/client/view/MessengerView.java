@@ -1,3 +1,4 @@
+
 package com.chaflow.client.view;
 
 import com.chaflow.client.SocketClient;
@@ -6,11 +7,21 @@ import com.chaflow.client.controller.ChatController;
 import com.chaflow.client.controller.MessengerController;
 import com.fasterxml.jackson.core.json.JsonWriteFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+
 import java.io.IOException;
+import java.nio.file.AccessDeniedException;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.FileAlreadyExistsException;
+import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
+import java.util.Base64;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ExecutorService;
+
 import javafx.application.Platform;
 import javafx.scene.control.Alert;
 import javafx.scene.control.ButtonType;
@@ -26,6 +37,7 @@ import java.util.Base64;
 import java.util.Locale;
 
 public final class MessengerView {
+
     // PostgreSQL bigint identifiers must survive the trip through JavaScript without rounding.
     private static final JsonMapper JSON = JsonMapper.builder()
             .enable(JsonWriteFeature.WRITE_NUMBERS_AS_STRINGS)
@@ -46,8 +58,13 @@ public final class MessengerView {
     private boolean ready;
     private boolean closed;
 
-    public MessengerView(SocketClient.AuthResult account, MessengerController messenger,
-                         ChatController chat, ExecutorService io, Runnable signedOut) {
+    public MessengerView(
+            SocketClient.AuthResult account,
+            MessengerController messenger,
+            ChatController chat,
+            ExecutorService io,
+            Runnable signedOut
+    ) {
         this.account = account;
         this.messenger = messenger;
         this.chat = chat;
@@ -63,10 +80,23 @@ public final class MessengerView {
     private void initialize() {
         if (ready || closed) return;
         ready = true;
-        page.call("showIdentity", Long.toString(account.userId()), account.displayName(), account.username());
+
+        page.call(
+                "showIdentity",
+                Long.toString(account.userId()),
+                account.displayName(),
+                account.username()
+        );
+
         refresh();
-        events = chat.listenEvents(account.token(), this::serverEvent,
-                error -> onUi(() -> page.call("liveConnectionFailed", SocketClient.message(error))));
+
+        events = chat.listenEvents(
+                account.token(),
+                this::serverEvent,
+                error -> onUi(() ->
+                        page.call("liveConnectionFailed", SocketClient.message(error))
+                )
+        );
     }
 
     private void serverEvent(Map<String, Object> event) {
@@ -76,31 +106,47 @@ public final class MessengerView {
                 if (!(event.get("data") instanceof Map<?, ?> data)) return;
                 long conversationId = number(data, "conversationId");
                 onUi(() -> {
-                    if (selectedId == conversationId) loadHistory();
-                    else refreshConversations();
+                    if (selectedId == conversationId) {
+                        loadHistory();
+                    } else {
+                        refreshConversations();
+                    }
                 });
             }
-            default -> { }
+
+            default -> {
+            }
         }
     }
 
     private void refresh() {
         refreshConversations();
         run(() -> {
-            String friends = JSON.writeValueAsString(messenger.friends(account.token()));
-            String requests = JSON.writeValueAsString(messenger.friendRequests(account.token()));
+            String friends = JSON.writeValueAsString(
+                    messenger.friends(account.token())
+            );
+
+            String requests = JSON.writeValueAsString(
+                    messenger.friendRequests(account.token())
+            );
+
             onUi(() -> page.call("showContacts", friends, requests));
         });
     }
 
     private void refreshConversations() {
         run(() -> {
-            List<Map<String, Object>> rows = messenger.conversations(account.token());
+            List<Map<String, Object>> rows =
+                    messenger.conversations(account.token());
+
             String json = JSON.writeValueAsString(rows);
             onUi(() -> {
                 conversations = rows;
                 page.call("updateConversations", json);
-                if (selectedId < 0 && !rows.isEmpty()) select(rows.getFirst());
+
+                if (selectedId < 0 && !rows.isEmpty()) {
+                    select(rows.getFirst());
+                }
             });
         });
     }
@@ -108,15 +154,33 @@ public final class MessengerView {
     private void select(Map<String, Object> conversation) {
         long id = number(conversation, "id");
         String name = text(conversation, "displayName");
-        select(id, name, text(conversation, "username"), text(conversation, "status"));
+
+        select(
+                id,
+                name,
+                text(conversation, "username"),
+                text(conversation, "status")
+        );
     }
 
-    private void select(long id, String name, String username, String presence) {
+    private void select(
+            long id,
+            String name,
+            String username,
+            String presence
+    ) {
         selectedId = id;
         selectionVersion++;
         status("");
-        page.call("selectConversation", Long.toString(id),
-                name.isBlank() ? "Conversation n° " + id : name, username, presence);
+
+        page.call(
+                "selectConversation",
+                Long.toString(id),
+                name.isBlank() ? "Conversation n° " + id : name,
+                username,
+                presence
+        );
+
         loadHistory();
     }
 
@@ -148,26 +212,42 @@ public final class MessengerView {
 
         public void select(String id) {
             conversations.stream()
-                    .filter(row -> Long.toString(number(row, "id")).equals(id))
-                    .findFirst().ifPresent(MessengerView.this::select);
+                    .filter(row ->
+                            Long.toString(number(row, "id")).equals(id)
+                    )
+                    .findFirst()
+                    .ifPresent(MessengerView.this::select);
         }
 
         public void search(String query, boolean keepStatus) {
             long version = ++searchVersion;
+
             if (query.length() < 2) {
                 status("Saisissez au moins deux caractères.");
                 return;
             }
-            if (!keepStatus) status("");
+
+            if (!keepStatus) {
+                status("");
+            }
+
             run(() -> {
                 try {
-                    String payload = JSON.writeValueAsString(messenger.search(account.token(), query));
+                    String payload = JSON.writeValueAsString(
+                            messenger.search(account.token(), query)
+                    );
+
                     onUi(() -> {
-                        if (searchVersion == version) page.call("showSearch", payload);
+                        if (searchVersion == version) {
+                            page.call("showSearch", payload);
+                        }
                     });
+
                 } catch (IOException error) {
                     onUi(() -> {
-                        if (searchVersion == version) status(errorMessage(error));
+                        if (searchVersion == version) {
+                            status(errorMessage(error));
+                        }
                     });
                 }
             });
@@ -178,15 +258,31 @@ public final class MessengerView {
             status("");
         }
 
-        public void openDirect(String userId, String name, String username, String presence) {
+        public void openDirect(
+                String userId,
+                String name,
+                String username,
+                String presence
+        ) {
             long version = ++selectionVersion;
+
             run(() -> {
-                long id = chat.openDirect(account.token(), Long.parseLong(userId));
+                long id = chat.openDirect(
+                        account.token(),
+                        Long.parseLong(userId)
+                );
+
                 onUi(() -> {
                     if (selectionVersion == version) {
                         searchVersion++;
                         page.call("clearSearch");
-                        MessengerView.this.select(id, name, username, presence);
+
+                        MessengerView.this.select(
+                                id,
+                                name,
+                                username,
+                                presence
+                        );
                     } else {
                         refreshConversations();
                     }
@@ -197,18 +293,34 @@ public final class MessengerView {
         public void changeContact(String action, String personId) {
             run(() -> {
                 long id = Long.parseLong(personId);
+
                 String feedback = switch (action) {
-                    case "add" -> text(messenger.friendRequest(account.token(), id), "message");
+
+                    case "add" ->
+                            text(
+                                    messenger.friendRequest(account.token(), id),
+                                    "message"
+                            );
+
                     case "remove" -> {
                         messenger.removeFriend(account.token(), id);
                         yield "Contact retiré.";
                     }
+
                     case "accept", "decline" -> {
-                        messenger.respond(account.token(), id, "accept".equals(action));
+                        messenger.respond(
+                                account.token(),
+                                id,
+                                "accept".equals(action)
+                        );
+
                         yield "Demande traitée.";
                     }
-                    default -> throw new IllegalArgumentException("Action inconnue.");
+
+                    default ->
+                            throw new IllegalArgumentException("Action inconnue.");
                 };
+
                 onUi(() -> {
                     status(feedback);
                     page.call("refreshSearch");
@@ -224,14 +336,30 @@ public final class MessengerView {
                 try {
                     chat.sendMessage(account.token(), id, body);
                     onUi(() -> {
-                        page.call("messageFinished", Long.toString(id), body, true);
+                        page.call(
+                                "messageFinished",
+                                Long.toString(id),
+                                body,
+                                true
+                        );
+
                         status("");
-                        if (selectedId == id) loadHistory();
-                        else refreshConversations();
+
+                        if (selectedId == id) {
+                            loadHistory();
+                        } else {
+                            refreshConversations();
+                        }
                     });
                 } catch (IOException error) {
                     onUi(() -> {
-                        page.call("messageFinished", Long.toString(id), body, false);
+                        page.call(
+                                "messageFinished",
+                                Long.toString(id),
+                                body,
+                                false
+                        );
+
                         status(errorMessage(error));
                     });
                 }
@@ -243,19 +371,63 @@ public final class MessengerView {
             run(() -> {
                 try {
                     long id = Long.parseLong(conversationId);
-                    if (id <= 0) throw new IllegalArgumentException("Sélectionnez une conversation.");
-                    if (base64Data == null || base64Data.length() > 17_000_000) {
-                        throw new IllegalArgumentException("Fichier trop volumineux (maximum 12 Mo).");
+
+                    if (id <= 0) {
+                        throw new IllegalArgumentException(
+                                "Sélectionnez une conversation."
+                        );
                     }
-                    chat.uploadAttachment(account.token(), id, filename, contentType, base64Data);
+
+                    // 12 Mio de données binaires correspondent à 16 777 216
+                    // caractères Base64 au maximum.
+                    if (base64Data == null || base64Data.length() > 16_777_216) {
+                        throw new IllegalArgumentException(
+                                "Fichier trop volumineux (maximum 12 Mo)."
+                        );
+                    }
+
+                    chat.uploadAttachment(
+                            account.token(),
+                            id,
+                            filename,
+                            contentType,
+                            base64Data
+                    );
+
+                    // true indique que l'envoi a réussi.
                     onUi(() -> {
-                        page.call("attachmentFinished", "Fichier envoyé : " + filename);
-                        if (selectedId == id) loadHistory(); else refreshConversations();
+                        page.call(
+                                "attachmentFinished",
+                                "Fichier envoyé avec succès : " + filename,
+                                true
+                        );
+
+                        // Ne pas ajouter status("") ici.
+                        // Cela effacerait immédiatement la notification verte.
+
+                        if (selectedId == id) {
+                            loadHistory();
+                        } else {
+                            refreshConversations();
+                        }
                     });
                 } catch (Exception error) {
-                    String prefix = error instanceof IOException && !(error instanceof SocketClient.ServerException)
-                            ? "Envoi non confirmé. Vérifiez l’historique avant de réessayer. " : "Envoi refusé : ";
-                    onUi(() -> page.call("attachmentFinished", prefix + transferError(error)));
+                    String prefix =
+                            error instanceof IOException
+                                    && !(error instanceof SocketClient.ServerException)
+                                    ? "Envoi non confirmé. Vérifiez l’historique avant de réessayer. "
+                                    : "Envoi refusé : ";
+
+                    String finalMessage = prefix + transferError(error);
+
+                    // false indique que l'envoi a échoué.
+                    // JavaScript peut alors conserver le fichier et proposer
+                    // le bouton Réessayer.
+                    onUi(() -> page.call(
+                            "attachmentFinished",
+                            finalMessage,
+                            false
+                    ));
                 }
             });
         }
@@ -263,8 +435,17 @@ public final class MessengerView {
         public void previewAttachment(String blobId) {
             run(() -> {
                 try {
-                    Map<String,Object> result = chat.downloadAttachment(account.token(), Long.parseLong(blobId));
-                    String mime = Objects.toString(result.get("contentType"), "application/octet-stream");
+                    Map<String, Object> result =
+                            chat.downloadAttachment(
+                                    account.token(),
+                                    Long.parseLong(blobId)
+                            );
+
+                    String mime = Objects.toString(
+                            result.get("contentType"),
+                            "application/octet-stream"
+                    );
+
                     if (!mime.startsWith("image/")) return;
                     String data = Objects.toString(result.get("data"), "");
                     onUi(() -> page.call("showAttachmentPreview", blobId, mime, data));
@@ -274,16 +455,29 @@ public final class MessengerView {
             });
         }
 
-        public void downloadAttachment(String blobId, String filename) {
+        public void downloadAttachment(String blobId) {
+            status("Téléchargement de la pièce jointe…");
+
             run(() -> {
                 try {
-                    Map<String,Object> result = chat.downloadAttachment(account.token(), Long.parseLong(blobId));
-                    byte[] bytes = Base64.getDecoder().decode(Objects.toString(result.get("data"), ""));
-                    String downloadFilename = Path.of(Objects.toString(result.get("filename"), filename)
-                            .replace('\\', '/')).getFileName().toString();
+                    Map<String, Object> result =
+                            chat.downloadAttachment(
+                                    account.token(),
+                                    Long.parseLong(blobId)
+                            );
+
+                    byte[] bytes = Base64.getDecoder().decode(
+                            Objects.toString(result.get("data"), "")
+                    );
+
+                    String filename = Path.of(
+                            Objects.toString(result.get("filename"), "fichier")
+                                    .replace('\\', '/')
+                    ).getFileName().toString();
+
                     onUi(() -> {
                         try {
-                            chooseDownload(blobId, downloadFilename, bytes);
+                            chooseDownload(blobId, filename, bytes);
                         } catch (RuntimeException error) {
                             downloadFinished(blobId, "Impossible d’ouvrir la fenêtre d’enregistrement. Réessayez.");
                         }
@@ -300,24 +494,53 @@ public final class MessengerView {
         }
     }
 
-    private void chooseDownload(String blobId, String filename, byte[] bytes) {
+    private void chooseDownload(
+            String blobId,
+            String filename,
+            byte[] bytes
+    ) {
         int dot = filename.lastIndexOf('.');
-        String extension = dot > 0 && dot < filename.length() - 1 ? filename.substring(dot) : "";
+
+        String extension =
+                dot > 0 && dot < filename.length() - 1
+                        ? filename.substring(dot)
+                        : "";
+
         FileChooser chooser = new FileChooser();
+
         chooser.setTitle("Enregistrer la pièce jointe");
         chooser.setInitialFileName(filename);
+
         if (!extension.isEmpty()) {
-            chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter("Fichiers " + extension, "*" + extension));
+            chooser.getExtensionFilters().add(
+                    new FileChooser.ExtensionFilter(
+                            "Fichiers " + extension,
+                            "*" + extension
+                    )
+            );
         }
-        java.io.File destination = chooser.showSaveDialog(page.root().getScene() == null
-                ? null : page.root().getScene().getWindow());
+
+        java.io.File destination = chooser.showSaveDialog(
+                page.root().getScene() == null
+                        ? null
+                        : page.root().getScene().getWindow()
+        );
+
         if (destination == null) {
             downloadFinished(blobId, "Téléchargement annulé.");
             return;
         }
-        Path target = !extension.isEmpty()
-                && !destination.getName().toLowerCase(Locale.ROOT).endsWith(extension.toLowerCase(Locale.ROOT))
-                ? destination.toPath().resolveSibling(destination.getName() + extension) : destination.toPath();
+
+        Path target =
+                !extension.isEmpty()
+                        && !destination.getName()
+                        .toLowerCase(Locale.ROOT)
+                        .endsWith(extension.toLowerCase(Locale.ROOT))
+                        ? destination.toPath().resolveSibling(
+                        destination.getName() + extension
+                )
+                        : destination.toPath();
+
         run(() -> {
             boolean exists = Files.exists(target);
             onUi(() -> {
@@ -338,16 +561,33 @@ public final class MessengerView {
         });
     }
 
-    private void saveDownload(String blobId, Path target, byte[] bytes, boolean replace) {
+    private void saveDownload(
+            String blobId,
+            Path target,
+            byte[] bytes,
+            boolean replace
+    ) {
         run(() -> {
             try {
                 AttachmentFiles.save(target, bytes, replace);
-                onUi(() -> downloadFinished(blobId, "Fichier enregistré : " + target.getFileName()));
+
+                onUi(() -> downloadFinished(
+                        blobId,
+                        "Fichier enregistré : " + target.getFileName()
+                ));
+
             } catch (Exception error) {
                 error.printStackTrace();
-                String cleanup = error.getSuppressed().length > 0
-                        ? " Un fichier temporaire n’a pas pu être nettoyé dans le dossier choisi." : "";
-                onUi(() -> downloadFinished(blobId, localFileError(error) + cleanup));
+
+                String cleanup =
+                        error.getSuppressed().length > 0
+                                ? " Un fichier temporaire n’a pas pu être nettoyé dans le dossier choisi."
+                                : "";
+
+                onUi(() -> downloadFinished(
+                        blobId,
+                        localFileError(error) + cleanup
+                ));
             }
         });
     }
@@ -414,7 +654,9 @@ public final class MessengerView {
     }
 
     private static long number(Map<?, ?> row, String key) {
-        return row.get(key) instanceof Number value ? value.longValue() : -1;
+        return row.get(key) instanceof Number value
+                ? value.longValue()
+                : -1;
     }
 
     @FunctionalInterface
