@@ -52,9 +52,13 @@
       <section class="flex min-w-0 flex-1 flex-col bg-canvas" aria-label="Discussion">
         <header class="flex h-[68px] shrink-0 items-center gap-3 border-b border-line bg-white px-5">
           <span id="contact-avatar" class="avatar h-9 w-9" aria-hidden="true" hidden></span>
-          <div class="min-w-0">
+          <div class="min-w-0 flex-1">
             <h2 id="contact-name" class="truncate text-base font-semibold">Sélectionnez une conversation</h2>
             <p id="contact-detail" class="truncate text-[11px] text-muted"></p>
+          </div>
+          <div class="call-actions">
+            <button id="audio-call" type="button" title="Appel audio" aria-label="Appel audio" disabled>☎</button>
+            <button id="video-call" type="button" title="Appel vidéo" aria-label="Appel vidéo" disabled>▣</button>
           </div>
         </header>
         <div id="history" class="min-h-0 flex-1 overflow-y-auto px-5 py-5" aria-label="Historique des messages" tabindex="0">
@@ -69,5 +73,16 @@
       </section>
     </div>
   </main>
+  <section id="incoming-call" class="incoming-call" hidden role="dialog" aria-modal="true" aria-labelledby="incoming-title">
+    <div class="incoming-card">
+      <span class="incoming-orb">☎</span>
+      <h2 id="incoming-title">Appel entrant</h2>
+      <p id="incoming-description">Quelqu’un vous appelle.</p>
+      <div class="incoming-actions">
+        <button id="accept-call" class="accept-call" type="button">Accepter</button>
+        <button id="reject-call" class="reject-call" type="button">Refuser</button>
+      </div>
+    </div>
+  </section>
 </body>
 </html>

@@ -4,3 +4,30 @@
 
 /* Notifications des pièces jointes */
 .notification{display:flex;align-items:center;gap:10px;width:100%;padding:12px 16px;margin-top:10px;border:1px solid transparent;border-radius:10px;font-family:Inter,Arial,sans-serif;font-size:13px;font-weight:500;line-height:1.5;animation:notificationAppear .25s ease}.notification[hidden]{display:none}.notification-success{background-color:#e7f4ec;border-color:#b7e1c6;color:#16724a}.notification-error{background-color:#fcf0ee;border-color:#f2c4bf;color:#b42318}.notification-info{background-color:#eee9ff;border-color:#d4c8f5;color:#6042ce}.notification-icon{display:flex;flex-shrink:0;align-items:center;justify-content:center;width:23px;height:23px;border-radius:50%;font-size:13px;font-weight:700}.notification-success .notification-icon{background-color:#c7ead4}.notification-error .notification-icon{background-color:#f8d8d4}.notification-info .notification-icon{background-color:#ded5fa}.notification-text{flex:1;min-width:0;overflow-wrap:anywhere}.notification-close{display:flex;flex-shrink:0;align-items:center;justify-content:center;width:25px;height:25px;border-radius:6px;font-size:20px;line-height:1;opacity:.7}.notification-close:hover{background-color:rgba(0,0,0,.06);opacity:1}.notification-retry{flex-shrink:0;padding:7px 12px;border:1px solid currentColor;border-radius:7px;font-size:12px;font-weight:600;transition:background-color .2s ease}.notification-error .notification-retry:hover{background-color:#f8d8d4}@keyframes notificationAppear{from{opacity:0;transform:translateY(-5px)}to{opacity:1;transform:translateY(0)}}@media (max-width:650px){.notification{flex-wrap:wrap;padding:10px;font-size:12px}.notification-retry{margin-left:33px}}
+
+/* Sprint 4 — private audio/video calls and refined messenger surfaces */
+.messenger-window{border-radius:18px;box-shadow:0 18px 55px rgba(25,27,50,.12)}
+.messenger-sidebar{background:linear-gradient(180deg,#fff 0%,#fbfaff 100%)}
+#history{background:radial-gradient(circle at 1px 1px,rgba(96,66,206,.055) 1px,transparent 0);background-size:22px 22px}
+.message-line{animation:messageIn .18s ease-out both}
+.message-bubble{max-width:min(76%,620px);border-radius:18px 18px 18px 5px;padding:11px 14px;box-shadow:0 2px 7px rgba(31,27,55,.045)}
+.message-sent{border-radius:18px 18px 5px 18px;background:linear-gradient(135deg,#e8e0ff,#dcd0fa);border-color:#d1c3f3}
+.message-bubble p:first-child{font-size:13px;line-height:1.55}
+#composer{box-shadow:0 -8px 24px rgba(31,27,55,.035)}
+#message:focus{outline:2px solid rgba(96,66,206,.24);border-color:#8f7be0}
+.call-actions{display:flex;gap:8px;margin-left:auto}
+.call-actions button{width:38px;height:38px;border-radius:12px;background:#f0ebff;color:#6042ce;font-size:17px;transition:transform .16s,background .16s}
+.call-actions button:hover:not(:disabled){background:#e2d8ff;transform:translateY(-1px)}
+.call-actions button:disabled{opacity:.35;cursor:not-allowed}
+.incoming-call{position:fixed;inset:0;z-index:20;display:grid;place-items:center;background:rgba(17,18,39,.58);backdrop-filter:blur(8px)}
+.incoming-call[hidden]{display:none}
+.incoming-card{width:min(360px,calc(100vw - 36px));padding:30px;border:1px solid rgba(255,255,255,.7);border-radius:24px;background:#fff;text-align:center;box-shadow:0 24px 80px rgba(10,10,30,.28);animation:notificationAppear .2s ease-out}
+.incoming-orb{display:grid;place-items:center;width:68px;height:68px;margin:0 auto 18px;border-radius:50%;background:#eee9ff;color:#6042ce;font-size:28px;animation:ringPulse 1.6s ease-in-out infinite}
+.incoming-card h2{font-size:19px;font-weight:700;color:#191b32}
+.incoming-card p{margin-top:7px;color:#6b6880;font-size:13px}
+.incoming-actions{display:flex;gap:10px;margin-top:24px}
+.incoming-actions button{flex:1;padding:11px;border-radius:11px;font-size:13px;font-weight:700}
+.accept-call{background:#16834f;color:white}.reject-call{background:#fff0ef;color:#b42318}
+@keyframes messageIn{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:translateY(0)}}
+@keyframes ringPulse{50%{box-shadow:0 0 0 10px rgba(96,66,206,.08)}}
+@media(max-width:650px){.call-actions button{width:32px;height:32px}.message-bubble{max-width:88%}}

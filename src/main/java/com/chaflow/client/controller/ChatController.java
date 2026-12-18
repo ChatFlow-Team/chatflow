@@ -23,5 +23,10 @@ public final class ChatController {
     public Map<String,Object> downloadAttachment(String token, long blobId) throws IOException {
         return service.downloadAttachment(token, blobId);
     }
+    public Map<String,Object> startCall(String token,long receiverId,String type)throws IOException{return service.startCall(token,receiverId,type);}
+    public Map<String,Object> acceptCall(String token,long callId)throws IOException{return service.acceptCall(token,callId);}
+    public Map<String,Object> rejectCall(String token,long callId)throws IOException{return service.rejectCall(token,callId);}
+    public Map<String,Object> endCall(String token,long callId)throws IOException{return service.endCall(token,callId);}
+    public Map<String,Object> signalCall(String token,long callId,String type,String payload)throws IOException{return service.signalCall(token,callId,type,payload);}
     public SocketClient.EventConnection listenEvents(String token, Consumer<Map<String,Object>> onEvent, Consumer<Exception> onError){return service.listenEvents(token,onEvent,onError);}
 }

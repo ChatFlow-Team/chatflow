@@ -62,6 +62,17 @@
             <artifactId>flyway-database-postgresql</artifactId>
             <version>${flyway.version}</version>
         </dependency>
+        <!-- Native WebRTC engine and JavaFX video renderer for desktop calls. -->
+        <dependency>
+            <groupId>dev.onvoid.webrtc</groupId>
+            <artifactId>webrtc-java</artifactId>
+            <version>1.0.2</version>
+        </dependency>
+        <dependency>
+            <groupId>dev.onvoid.webrtc</groupId>
+            <artifactId>webrtc-java-javafx</artifactId>
+            <version>1.0.1</version>
+        </dependency>
     </dependencies>
 
     <build>
