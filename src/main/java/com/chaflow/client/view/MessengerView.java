@@ -2,11 +2,23 @@
 package com.chaflow.client.view;
 
 import com.chaflow.client.SocketClient;
-import com.chaflow.shared.AttachmentFiles;
 import com.chaflow.client.controller.ChatController;
 import com.chaflow.client.controller.MessengerController;
+import com.chaflow.client.service.CallMediaSession;
+import com.chaflow.shared.AttachmentFiles;
 import com.fasterxml.jackson.core.json.JsonWriteFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import javafx.application.Platform;
+import javafx.scene.Scene;
+import javafx.scene.control.Alert;
+import javafx.scene.control.Button;
+import javafx.scene.control.ButtonType;
+import javafx.scene.control.Label;
+import javafx.scene.layout.BorderPane;
+import javafx.scene.layout.HBox;
+import javafx.scene.web.WebView;
+import javafx.stage.FileChooser;
+import javafx.stage.Stage;
 
 import java.io.IOException;
 import java.nio.file.AccessDeniedException;
@@ -21,20 +33,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ExecutorService;
-
-import javafx.application.Platform;
-import javafx.scene.control.Alert;
-import javafx.scene.control.ButtonType;
-import javafx.scene.web.WebView;
-import javafx.stage.FileChooser;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.AccessDeniedException;
-import java.nio.file.AtomicMoveNotSupportedException;
-import java.nio.file.FileAlreadyExistsException;
-import java.nio.file.NoSuchFileException;
-import java.util.Base64;
-import java.util.Locale;
 
 public final class MessengerView {
 
@@ -57,6 +55,12 @@ public final class MessengerView {
     private long searchVersion;
     private boolean ready;
     private boolean closed;
+    private long activeCallId = -1;
+    private CallMediaSession mediaSession;
+    private Stage callStage;
+    private Label callStateLabel;
+    private Button hangupButton;
+    private final java.util.List<String> pendingCallSignals = new java.util.ArrayList<>();
 
     public MessengerView(
             SocketClient.AuthResult account,
@@ -106,14 +110,21 @@ public final class MessengerView {
                 if (!(event.get("data") instanceof Map<?, ?> data)) return;
                 long conversationId = number(data, "conversationId");
                 onUi(() -> {
-                    if (selectedId == conversationId) {
-                        loadHistory();
-                    } else {
-                        refreshConversations();
-                    }
+                    if (selectedId == conversationId) loadHistory();
+                    else refreshConversations();
                 });
             }
-
+            case "CALL_INCOMING" -> {
+                if (event.get("data") instanceof Map<?, ?> data) onUi(() -> incomingCall(data));
+            }
+            case "CALL_ACCEPTED" -> {
+                if (event.get("data") instanceof Map<?, ?> data) onUi(() -> callAccepted(data));
+            }
+            case "CALL_REJECTED" -> onUi(() -> finishCall("Appel refusé."));
+            case "CALL_ENDED" -> onUi(() -> finishCall("L’appel est terminé."));
+            case "CALL_SIGNAL" -> {
+                if (event.get("data") instanceof Map<?, ?> data) onUi(() -> receiveCallSignal(data));
+            }
             default -> {
             }
         }
@@ -488,10 +499,153 @@ public final class MessengerView {
             });
         }
 
+        public void startCall(String type) {
+            Map<String, Object> conversation = conversations.stream()
+                    .filter(row -> number(row, "id") == selectedId).findFirst().orElse(null);
+            if (conversation == null || number(conversation, "otherId") <= 0) {
+                status("Ouvrez une conversation privée avant de lancer un appel.");
+                return;
+            }
+            long recipient = number(conversation, "otherId");
+            run(() -> {
+                Map<String, Object> result = chat.startCall(account.token(), recipient, type);
+                long callId = number(result, "callId");
+                onUi(() -> {
+                    activeCallId = callId;
+                    openCallWindow("VIDEO".equals(type), "Appel en cours…");
+                    status("Appel lancé. En attente de réponse…");
+                });
+            });
+        }
+
+        public void acceptCall(String callId) {
+            run(() -> {
+                Map<String, Object> result = chat.acceptCall(account.token(), Long.parseLong(callId));
+                onUi(() -> {
+                    activeCallId = number(result, "callId");
+                    openCallWindow("VIDEO".equals(text(result, "type")), "Connexion à l’appel…");
+                    startMedia(activeCallId, "VIDEO".equals(text(result, "type")), true);
+                });
+            });
+        }
+
+        public void rejectCall(String callId) {
+            run(() -> chat.rejectCall(account.token(), Long.parseLong(callId)));
+        }
+
+        public void endCall() {
+            long id = activeCallId;
+            if (id <= 0) { finishCall("Appel terminé."); return; }
+            run(() -> chat.endCall(account.token(), id));
+            finishCall("Appel terminé.");
+        }
+
         public void logout() {
             if (closed) return;
             signedOut.run();
         }
+    }
+
+    private void incomingCall(Map<?, ?> data) {
+        long callId = number(data, "callId");
+        String type = text(data, "type");
+        String label = "VIDEO".equals(type) ? "appel vidéo" : "appel audio";
+        page.call("incomingCall", Long.toString(callId), label);
+    }
+
+    private void callAccepted(Map<?, ?> data) {
+        long callId = number(data, "callId");
+        if (activeCallId != callId) {
+            activeCallId = callId;
+            boolean video = "VIDEO".equals(text(data, "type"));
+            openCallWindow(video, "Connexion à l’appel…");
+        }
+        // The server permits SDP/ICE relay only after the call is ACCEPTED.
+        if (mediaSession == null) startMedia(callId, "VIDEO".equals(text(data, "type")), false);
+    }
+
+    private void startMedia(long callId, boolean video, boolean polite) {
+        // Device initialization may block while the OS opens the microphone/camera.
+        // Keep it off the JavaFX Application Thread.
+        io.submit(() -> {
+            CallMediaSession created;
+            try {
+                created = new CallMediaSession(video, polite,
+                        payload -> run(() -> chat.signalCall(account.token(), callId,
+                                CallMediaSession.signalType(payload), payload)),
+                        state -> onUi(() -> {
+                            if (callStateLabel != null) callStateLabel.setText(state);
+                            page.call("callState", state);
+                        }));
+            } catch (Exception error) {
+                onUi(() -> finishCall("Impossible d’initialiser le média WebRTC : " + errorMessage(error)));
+                return;
+            }
+            Platform.runLater(() -> {
+                if (closed || activeCallId != callId) {
+                    io.submit(() -> { try { created.close(); } catch (Exception ignored) { } });
+                    return;
+                }
+                mediaSession = created;
+                for (String pendingSignal : java.util.List.copyOf(pendingCallSignals)) created.receive(pendingSignal);
+                pendingCallSignals.clear();
+                if (callStage != null && video) {
+                    BorderPane pane = (BorderPane) callStage.getScene().getRoot();
+                    pane.setCenter(created.remoteVideo());
+                    HBox footer = new HBox(12, created.localPreview(), callStateLabel, hangupButton);
+                    footer.setStyle("-fx-alignment: center; -fx-padding: 12;");
+                    pane.setBottom(footer);
+                }
+            });
+        });
+    }
+
+    private void receiveCallSignal(Map<?, ?> data) {
+        if (number(data, "callId") != activeCallId) return;
+        String payload = text(data, "payload");
+        if (mediaSession == null) pendingCallSignals.add(payload);
+        else mediaSession.receive(payload);
+    }
+
+    private void openCallWindow(boolean video, String initialStatus) {
+        if (callStage != null) callStage.close();
+        callStateLabel = new Label(initialStatus);
+        hangupButton = new Button("Raccrocher");
+        hangupButton.setOnAction(event -> {
+            if (!closed) new Actions().endCall();
+        });
+        BorderPane pane = new BorderPane();
+        pane.setStyle("-fx-background-color: #191b32; -fx-padding: 18;");
+        if (video) pane.setCenter(new Label("Initialisation de la vidéo…"));
+        else pane.setCenter(new Label("Appel audio ChatFlow"));
+        HBox footer = new HBox(12, callStateLabel, hangupButton);
+        footer.setStyle("-fx-alignment: center; -fx-padding: 12;");
+        pane.setBottom(footer);
+        callStage = new Stage();
+        callStage.setTitle("ChatFlow · Appel");
+        callStage.setScene(new Scene(pane, video ? 820 : 420, video ? 560 : 220));
+        callStage.setOnCloseRequest(event -> {
+            event.consume();
+            if (activeCallId > 0 && !closed) new Actions().endCall();
+            else finishCall("Appel fermé.");
+        });
+        callStage.show();
+    }
+
+    private void finishCall(String message) {
+        activeCallId = -1;
+        pendingCallSignals.clear();
+        CallMediaSession closingMedia = mediaSession;
+        mediaSession = null;
+        if (closingMedia != null) io.submit(() -> { try { closingMedia.close(); } catch (Exception ignored) { } });
+        if (callStage != null) {
+            callStage.setOnCloseRequest(null);
+            callStage.close();
+            callStage = null;
+        }
+        callStateLabel = null;
+        hangupButton = null;
+        if (!closed) status(message);
     }
 
     private void chooseDownload(
@@ -616,10 +770,14 @@ public final class MessengerView {
     public Runnable detach() {
         closed = true;
         page.detach();
+        CallMediaSession closingMedia = mediaSession;
+        mediaSession = null;
+        if (callStage != null) { callStage.setOnCloseRequest(null); callStage.close(); callStage = null; }
         SocketClient.EventConnection connection = events;
         events = null;
         return () -> {
             if (connection != null) connection.close();
+            if (closingMedia != null) { try { closingMedia.close(); } catch (Exception ignored) { } }
         };
     }
 
@@ -649,7 +807,7 @@ public final class MessengerView {
         return SocketClient.message(error);
     }
 
-    private static String text(Map<String, Object> row, String key) {
+    private static String text(Map<?, ?> row, String key) {
         return Objects.toString(row.get(key), "");
     }
 

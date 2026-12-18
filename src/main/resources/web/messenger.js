@@ -414,6 +414,8 @@ function showContact(name, username, status) {
       status === 'EN_LIGNE' ? '●  En ligne' :
           status === 'HORS_LIGNE' ? 'Hors ligne' :
               username ? '@' + username : '';
+  byId('audio-call').disabled = status !== 'EN_LIGNE';
+  byId('video-call').disabled = status !== 'EN_LIGNE';
 }
 
 function selectConversation(id, name, username, status) {
@@ -504,7 +506,6 @@ function showMessages(id, payload) {
       avatar.title = entry.displayName || entry.username;
       line.append(avatar);
     }
-    const bubble = element('div', mine ? 'message-bubble message-sent' : 'message-bubble');
     let sideAction = null;
 
     const bubble = element(
@@ -779,11 +780,35 @@ window.chatflowReady = function () {
 
     startAttachmentUpload(failedAttachment);
   });
+  byId('audio-call').addEventListener('click', () => window.chatflow.startCall('AUDIO'));
+  byId('video-call').addEventListener('click', () => window.chatflow.startCall('VIDEO'));
+  byId('accept-call').addEventListener('click', () => {
+    const callId = byId('incoming-call').dataset.callId;
+    byId('incoming-call').hidden = true;
+    if (callId) window.chatflow.acceptCall(callId);
+  });
+  byId('reject-call').addEventListener('click', () => {
+    const callId = byId('incoming-call').dataset.callId;
+    byId('incoming-call').hidden = true;
+    if (callId) window.chatflow.rejectCall(callId);
+  });
   byId('logout').addEventListener('click', () => {
     byId('logout').disabled = true;
     window.chatflow.logout();
   });
   window.chatflow.ready();
+};
+
+window.incomingCall = function (callId, label) {
+  const panel = byId('incoming-call');
+  panel.dataset.callId = String(callId);
+  byId('incoming-description').textContent = 'Vous recevez un ' + label + '.';
+  panel.hidden = false;
+  showStatus('Appel entrant : ' + label + '.', 'info');
+};
+
+window.callState = function (state) {
+  showStatus('Appel : ' + String(state).toLowerCase() + '.', 'info');
 };
 
 window.showAttachmentPreview = function (id, mime, base64) {

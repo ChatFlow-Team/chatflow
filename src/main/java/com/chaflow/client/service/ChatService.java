@@ -22,5 +22,10 @@ public final class ChatService {
     public Map<String,Object> sendMessage(String token,long id,String body)throws IOException{return socket.sendMessage(token,id,body);}
     public Map<String,Object> uploadAttachment(String token,long id,String name,String mime,String data)throws IOException{return socket.uploadAttachment(token,id,name,mime,data);}
     public Map<String,Object> downloadAttachment(String token,long blobId)throws IOException{return socket.downloadAttachment(token,blobId);}
+    public Map<String,Object> startCall(String token,long receiverId,String type)throws IOException{return socket.startCall(token,receiverId,type);}
+    public Map<String,Object> acceptCall(String token,long callId)throws IOException{return socket.acceptCall(token,callId);}
+    public Map<String,Object> rejectCall(String token,long callId)throws IOException{return socket.rejectCall(token,callId);}
+    public Map<String,Object> endCall(String token,long callId)throws IOException{return socket.endCall(token,callId);}
+    public Map<String,Object> signalCall(String token,long callId,String type,String payload)throws IOException{return socket.signalCall(token,callId,type,payload);}
     public SocketClient.EventConnection listenEvents(String token, Consumer<Map<String,Object>> onEvent, Consumer<Exception> onError){return socket.listenEvents(token,onEvent,onError);}
 }
