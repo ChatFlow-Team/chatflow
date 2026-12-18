@@ -63,7 +63,9 @@ Keep Docker running. In another terminal, from the project root:
 mvn clean javafx:run
 ```
 
-The client defaults to `127.0.0.1:5050`. To use another server host/port:
+The client defaults to `127.0.0.1:5050`. To keep a custom server host out of source control,
+set `CHAFLOW_HOST` in the ignored local `.env` file, then run `mvn clean javafx:run` from the
+project root. You can also override the host/port with JVM properties:
 
 ```bash
 mvn javafx:run -Djavafx.args="-Dchaflow.host=192.168.1.10 -Dchaflow.port=5050"

@@ -18,7 +18,7 @@ public final class SocketClient implements AutoCloseable {
     private volatile boolean closed;
 
     public SocketClient() {
-        this(System.getProperty("chaflow.host", "127.0.0.1"), Integer.getInteger("chaflow.port", 5050));
+        this(ClientConfig.host(), ClientConfig.port());
     }
 
     public SocketClient(String host, int port) {
