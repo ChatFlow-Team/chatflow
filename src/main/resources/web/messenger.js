@@ -846,12 +846,21 @@ function refreshSearch() {
 
 function liveConnectionFailed(message) {
   const banner = byId('live-status');
-
   banner.textContent =
-      'Réception en temps réel interrompue. Déconnectez-vous puis reconnectez-vous. ' +
+      'Connexion temps réel interrompue. Nouvelle tentative automatique en cours… ' +
       message;
-
   banner.hidden = false;
+  banner.dataset.state = 'reconnecting';
+}
+
+function liveConnectionRestored() {
+  const banner = byId('live-status');
+  banner.textContent = 'Connexion temps réel rétablie.';
+  banner.dataset.state = 'connected';
+  banner.hidden = false;
+  window.setTimeout(() => {
+    if (banner.dataset.state === 'connected') banner.hidden = true;
+  }, 3500);
 }
 
 // --------------------------------------------------

@@ -181,44 +181,60 @@ public final class SocketClient implements AutoCloseable {
         }
 
         private void listen() {
-            if (closed) return;
-            try (Socket connection = new Socket()) {
-                socket = connection;
-                if (closed) return;
-                connection.connect(new InetSocketAddress(host, port), 4000);
-                connection.setSoTimeout(4000);
-                try (BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(
-                        connection.getOutputStream(), StandardCharsets.UTF_8));
-                     BufferedReader reader = new BufferedReader(new InputStreamReader(
-                             connection.getInputStream(), StandardCharsets.UTF_8))) {
-                    writer.write("EVENTS\t" + ENC.encodeToString(token.getBytes(StandardCharsets.UTF_8)));
-                    writer.newLine();
-                    writer.flush();
+            long delayMillis = 1000;
+            try {
+                while (!closed && !Thread.currentThread().isInterrupted()) {
+                    try (Socket connection = new Socket()) {
+                        socket = connection;
+                        if (closed) break;
+                        connection.connect(new InetSocketAddress(host, port), 4000);
+                        connection.setSoTimeout(4000);
+                        try (BufferedWriter writer = new BufferedWriter(new OutputStreamWriter(
+                                connection.getOutputStream(), StandardCharsets.UTF_8));
+                             BufferedReader reader = new BufferedReader(new InputStreamReader(
+                                     connection.getInputStream(), StandardCharsets.UTF_8))) {
+                            writer.write("EVENTS\t" + ENC.encodeToString(token.getBytes(StandardCharsets.UTF_8)));
+                            writer.newLine();
+                            writer.flush();
 
-                    String handshake = SocketFrames.read(reader);
-                    if (handshake == null) throw new IOException("Server closed the realtime connection.");
-                    String[] hello = handshake.split("\\t", -1);
-                    if (hello.length != 2) throw new IOException("Invalid realtime handshake.");
-                    String payload = new String(DEC.decode(hello[1]), StandardCharsets.UTF_8);
-                    if ("ERROR".equals(hello[0])) throw new IOException(payload);
-                    if (!"OK".equals(hello[0])) throw new IOException("Unexpected realtime handshake.");
+                            String handshake = SocketFrames.read(reader);
+                            if (handshake == null) throw new IOException("Server closed the realtime connection.");
+                            String[] hello = handshake.split("\\t", -1);
+                            if (hello.length != 2) throw new IOException("Invalid realtime handshake.");
+                            String payload = new String(DEC.decode(hello[1]), StandardCharsets.UTF_8);
+                            if ("ERROR".equals(hello[0])) throw new ServerException(payload);
+                            if (!"OK".equals(hello[0])) throw new IOException("Unexpected realtime handshake.");
 
-                    connection.setSoTimeout(0);
-                    String line;
-                    while (!closed && (line = SocketFrames.read(reader)) != null) {
-                        String[] parts = line.split("\\t", -1);
-                        if (parts.length != 2 || !"EVENT".equals(parts[0])) {
-                            throw new IOException("Invalid realtime event frame.");
+                            delayMillis = 1000;
+                            connection.setSoTimeout(0);
+                            String line;
+                            while (!closed && (line = SocketFrames.read(reader)) != null) {
+                                String[] parts = line.split("\\t", -1);
+                                if (parts.length != 2 || !"EVENT".equals(parts[0])) {
+                                    throw new IOException("Invalid realtime event frame.");
+                                }
+                                String json = new String(DEC.decode(parts[1]), StandardCharsets.UTF_8);
+                                onEvent.accept(JSON.readValue(json, new TypeReference<>() {}));
+                            }
+                            if (!closed) throw new IOException("Realtime connection was closed by the server.");
                         }
-                        String json = new String(DEC.decode(parts[1]), StandardCharsets.UTF_8);
-                        onEvent.accept(JSON.readValue(json, new TypeReference<>() {}));
+                    } catch (Exception exception) {
+                        if (closed || Thread.currentThread().isInterrupted()) break;
+                        onError.accept(exception);
+                        // Authentication/protocol rejections are not transient network failures.
+                        if (exception instanceof ServerException) break;
+                        try {
+                            Thread.sleep(delayMillis);
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
+                        delayMillis = Math.min(delayMillis * 2, 15000);
+                    } finally {
+                        socket = null;
                     }
-                    if (!closed) throw new IOException("Realtime connection was closed by the server.");
                 }
-            } catch (Exception exception) {
-                if (!closed) onError.accept(exception);
             } finally {
-                socket = null;
                 onClose.accept(this);
             }
         }

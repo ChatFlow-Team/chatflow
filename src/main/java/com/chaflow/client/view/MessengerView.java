@@ -5,6 +5,7 @@ import com.chaflow.client.SocketClient;
 import com.chaflow.client.controller.ChatController;
 import com.chaflow.client.controller.MessengerController;
 import com.chaflow.client.service.CallMediaSession;
+import com.chaflow.client.service.MediaPermissionService;
 import com.chaflow.shared.AttachmentFiles;
 import com.fasterxml.jackson.core.json.JsonWriteFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
@@ -56,6 +57,7 @@ public final class MessengerView {
     private boolean ready;
     private boolean closed;
     private long activeCallId = -1;
+    private boolean pendingIncomingVideo;
     private CallMediaSession mediaSession;
     private Stage callStage;
     private Label callStateLabel;
@@ -105,7 +107,7 @@ public final class MessengerView {
 
     private void serverEvent(Map<String, Object> event) {
         switch (text(event, "event")) {
-            case "CONNECTED" -> onUi(this::refresh);
+            case "CONNECTED" -> onUi(() -> { page.call("liveConnectionRestored"); refresh(); });
             case "MESSAGE_RECEIVED" -> {
                 if (!(event.get("data") instanceof Map<?, ?> data)) return;
                 long conversationId = number(data, "conversationId");
@@ -500,6 +502,13 @@ public final class MessengerView {
         }
 
         public void startCall(String type) {
+            boolean video = "VIDEO".equalsIgnoreCase(type);
+            if (!MediaPermissionService.request(page.root().getScene() == null ? null
+                    : page.root().getScene().getWindow(), video)) {
+                status(video ? "Autorisation de la caméra et du microphone refusée. Appel annulé."
+                        : "Autorisation du microphone refusée. Appel annulé.");
+                return;
+            }
             Map<String, Object> conversation = conversations.stream()
                     .filter(row -> number(row, "id") == selectedId).findFirst().orElse(null);
             if (conversation == null || number(conversation, "otherId") <= 0) {
@@ -519,6 +528,14 @@ public final class MessengerView {
         }
 
         public void acceptCall(String callId) {
+            boolean video = pendingIncomingVideo;
+            if (!MediaPermissionService.request(page.root().getScene() == null ? null
+                    : page.root().getScene().getWindow(), video)) {
+                run(() -> chat.rejectCall(account.token(), Long.parseLong(callId)));
+                status(video ? "Autorisations caméra/microphone refusées. Appel rejeté."
+                        : "Autorisation du microphone refusée. Appel rejeté.");
+                return;
+            }
             run(() -> {
                 Map<String, Object> result = chat.acceptCall(account.token(), Long.parseLong(callId));
                 onUi(() -> {
@@ -549,7 +566,8 @@ public final class MessengerView {
     private void incomingCall(Map<?, ?> data) {
         long callId = number(data, "callId");
         String type = text(data, "type");
-        String label = "VIDEO".equals(type) ? "appel vidéo" : "appel audio";
+        pendingIncomingVideo = "VIDEO".equals(type);
+        String label = pendingIncomingVideo ? "appel vidéo" : "appel audio";
         page.call("incomingCall", Long.toString(callId), label);
     }
 
@@ -578,7 +596,7 @@ public final class MessengerView {
                             page.call("callState", state);
                         }));
             } catch (Exception error) {
-                onUi(() -> finishCall("Impossible d’initialiser le média WebRTC : " + errorMessage(error)));
+                onUi(() -> finishCall("Accès au microphone/caméra impossible. Vérifiez les autorisations et la disponibilité des appareils : " + errorMessage(error)));
                 return;
             }
             Platform.runLater(() -> {
