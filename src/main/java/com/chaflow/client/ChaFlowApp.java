@@ -48,8 +48,8 @@ public class ChaFlowApp extends Application {
     @Override
     public void start(Stage stage) {
         this.stage = stage;
-        serverHost = System.getProperty("chaflow.host", "127.0.0.1");
-        serverPort = Integer.getInteger("chaflow.port", 5050);
+        serverHost = ClientConfig.host();
+        serverPort = ClientConfig.port();
         newConnection();
         showAuth("");
         stage.show();
