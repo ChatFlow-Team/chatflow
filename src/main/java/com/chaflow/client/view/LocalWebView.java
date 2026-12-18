@@ -15,7 +15,6 @@ public final class LocalWebView {
     // WebKit holds Java bridge objects weakly.
     private final Object actions;
     private JSObject window;
-    private boolean disposed;
 
     public LocalWebView(String resource, Object actions) {
         this.actions = actions;
@@ -30,8 +29,8 @@ public final class LocalWebView {
         });
         engine.getLoadWorker().stateProperty().addListener((property, oldState, state) -> {
             if (state == Worker.State.SCHEDULED) {
-                removeBridge();
-            } else if (!disposed && state == Worker.State.SUCCEEDED && isLocalPage(engine.getLocation())) {
+                detach();
+            } else if (state == Worker.State.SUCCEEDED && isLocalPage(engine.getLocation())) {
                 window = (JSObject) engine.executeScript("window");
                 window.setMember("chatflow", this.actions);
                 window.call("chatflowReady");
@@ -59,11 +58,6 @@ public final class LocalWebView {
     }
 
     public void detach() {
-        disposed = true;
-        removeBridge();
-    }
-
-    private void removeBridge() {
         if (window != null) {
             window.removeMember("chatflow");
             window = null;

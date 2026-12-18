@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; media-src blob:; connect-src 'self' stun: turn: turns:; base-uri 'none'; form-action 'none'">
   <title>Messagerie · ChatFlow</title>
   <link rel="stylesheet" href="chatflow.css">
   <script src="messenger.js" defer></script>
@@ -20,9 +20,12 @@
           <p class="truncate text-[11px] text-lavender" id="account-detail"></p>
         </div>
       </div>
+      <div class="ml-3 flex shrink-0 gap-2">
+        <button id="audio-call" class="call-header-button" type="button" disabled title="Appel audio">☎ Audio</button>
+        <button id="video-call" class="call-header-button" type="button" disabled title="Appel vidéo">▣ Vidéo</button>
+      </div>
       <button class="ml-3 shrink-0 rounded-md px-2 py-1 text-xs text-lavender hover:bg-white/10" id="logout" type="button">Se déconnecter</button>
     </header>
-    <p id="live-status" class="auth-alert" role="alert" hidden></p>
     <div class="flex min-h-0 flex-1">
       <aside class="messenger-sidebar" aria-label="Conversations">
         <h1 class="text-[22px] font-bold leading-tight">Conversations</h1>
@@ -73,14 +76,19 @@
       </section>
     </div>
   </main>
-  <section id="incoming-call" class="incoming-call" hidden role="dialog" aria-modal="true" aria-labelledby="incoming-title">
-    <div class="incoming-card">
-      <span class="incoming-orb">☎</span>
-      <h2 id="incoming-title">Appel entrant</h2>
-      <p id="incoming-description">Quelqu’un vous appelle.</p>
-      <div class="incoming-actions">
-        <button id="accept-call" class="accept-call" type="button">Accepter</button>
-        <button id="reject-call" class="reject-call" type="button">Refuser</button>
+  <section id="call-panel" class="call-overlay" hidden aria-live="polite" aria-label="Gestion de l'appel">
+    <div class="call-card">
+      <p id="call-title" class="text-lg font-bold">Appel ChatFlow</p>
+      <p id="call-status" class="mt-1 text-sm text-muted">Connexion…</p>
+      <div id="call-video-stage" class="call-video-stage" hidden>
+        <video id="remote-video" autoplay muted playsinline></video>
+        <video id="local-video" autoplay muted playsinline></video>
+      </div>
+      <audio id="remote-audio" autoplay></audio>
+      <div class="mt-4 flex flex-wrap justify-center gap-2">
+        <button id="accept-call" class="primary call-action" type="button" hidden>Accepter</button>
+        <button id="reject-call" class="call-danger call-action" type="button" hidden>Refuser</button>
+        <button id="end-call" class="call-danger call-action" type="button" hidden>Terminer</button>
       </div>
     </div>
   </section>

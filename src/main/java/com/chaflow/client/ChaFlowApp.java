@@ -205,9 +205,6 @@ public class ChaFlowApp extends Application {
         try (SocketService logout = new SocketService(new SocketClient(serverHost, serverPort))) {
             logout.logout(previous.token());
             return "";
-        } catch (IOException error) {
-            return "Connexion locale fermée. La déconnexion du serveur n’a pas pu être confirmée : "
-                    + SocketClient.message(error);
         }
     }
 

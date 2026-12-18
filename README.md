@@ -325,230 +325,66 @@ En mode Docker, le serveur écoute sur `0.0.0.0:5050` et le port TCP `5050` est 
   chiffrement au repos, limitation de débit et un mécanisme de nettoyage des blobs orphelins.
 
 
-## SCRUM-53 — Intégration Socket et cycle de vie JavaFX
+## Sprint 4 — Appels audio et vidéo (signalisation)
 
-Les écrans utilisent les contrôleurs et services existants. Les requêtes passent par
-l’exécuteur `chatflow-network` et l’écoute temps réel possède son propre thread.
-Les réponses mettent à jour le WebView via `Platform.runLater()`.
+Le module ajoute la gestion des appels privés entre deux comptes :
 
-À la déconnexion ou à la fermeture, les tâches en attente sont annulées et les
-sockets actives sont fermées en arrière-plan. Un thread de nettoyage indépendant
-et non daemon laisse le `LOGOUT` se terminer. Les délais de lecture sont de
-12 secondes pour les requêtes ordinaires, 120 secondes pour les pièces jointes et
-4 secondes pour `LOGOUT` et la négociation du canal d’événements. Le délai de
-connexion TCP est de 4 secondes. Une reconnexion crée un nouveau transport.
-Si le serveur ne confirme pas la déconnexion, un message apparaît sur le formulaire
-de connexion. À la fermeture de l’application, cette erreur est écrite sur stderr.
-Une interruption du canal temps réel affiche un bandeau persistant invitant à se
-déconnecter puis se reconnecter.
+- `CALL_START` : création d'un appel audio/vidéo et notification du destinataire connecté ;
+- `CALL_ACCEPT` / `CALL_REJECT` : réponse du destinataire ;
+- `CALL_END` : terminaison par l'un des participants ;
+- `CALL_SIGNAL` : relais authentifié des messages WebRTC `OFFER`, `ANSWER` et `ICE_CANDIDATE`.
 
-Tests ciblés du transport, avec JDK 21 :
+Les appels sont enregistrés dans `chatflow.calls` via la migration Flyway `V5__calls.sql`. Le serveur vérifie les deux participants, les transitions d'état et l'accès aux signaux ; les événements ne sont transmis qu'à l'autre participant de l'appel. Un utilisateur doit être connecté au canal Socket pour recevoir un appel entrant.
 
-```bash
-mvn -B -Dtest=SocketClientTest test
-```
+### Limite média à connaître
 
-Vérification complète avec Docker disponible, comme dans la CI du dépôt :
+Le serveur ne transporte pas la voix ni la vidéo : WebRTC établit le flux média entre les deux clients. L'interface inclut les commandes et le code WebRTC côté JavaScript, mais **JavaFX WebView ne garantit pas la disponibilité de `RTCPeerConnection` et `navigator.mediaDevices.getUserMedia`**. Dans les versions de WebView où ces API sont absentes ou où l'accès au microphone/caméra n'est pas autorisé, la signalisation fonctionne mais le média ne peut pas démarrer depuis l'application desktop. Il faut alors intégrer un moteur/client WebRTC compatible (ou ouvrir une interface web dans un navigateur compatible) et configurer les permissions caméra/micro.
 
-```bash
-mvn -B -Dapi.version=1.44 clean verify
-```
+Pour un déploiement sur différents réseaux, un serveur TURN authentifié est également nécessaire dans la plupart des environnements NAT/firewall. Le code de démonstration utilise un serveur STUN public uniquement ; ce n'est pas une configuration de production.
 
-Le test JavaFX est activé explicitement et nécessite une session graphique ainsi
-que le serveur TCP et PostgreSQL de Compose. Il ouvre deux fenêtres indépendantes,
-avec deux comptes et deux canaux temps réel. Un relais TCP local transmet les
-requêtes au vrai serveur et simule des coupures sur un seul client. Les scénarios
-couvrent l’inscription, la connexion au clavier, les erreurs réseau, les échanges
-bidirectionnels, la navigation, l’historique après reconnexion, l’annulation d’une
-lecture bloquée, la révocation de session à la fermeture et le maintien de l’autre
-client connecté. Un troisième compte fictif sert à vérifier une seconde conversation.
+### Protocole d'appel
 
-```bash
-DOCKER_DEFAULT_PLATFORM=linux/amd64 docker compose up --build -d
-mvn -B -Dtest=JavaFxSocketIntegrationTest -Dchatflow.uiTests=true test
-```
+Tous les messages suivent le protocole texte existant : chaque champ est encodé en Base64 URL-safe et séparé par une tabulation. Le canal `EVENTS` existant reste le canal serveur-vers-client. Les commandes `CALL_*` utilisent le même jeton de session que les autres opérations authentifiées.
 
-Utiliser `-Dchatflow.captures=/chemin/absolu` pour enregistrer les captures du test.
-Les comptes fictifs `scrum53_*` et leurs messages restent dans la base locale
-pour revue. Les volumes Compose existants
-sont conservés.
 
-### SCRUM-105 — Erreurs des pièces jointes
+## Sprint 4 — Native audio/video calling
 
-Les envois et téléchargements affichent les erreurs réseau, les fichiers absents
-ou endommagés et les refus d’accès. Les détails SQL restent dans les journaux du
-serveur. Les boutons sont réactivés après une erreur. Un envoi dont la confirmation
-est perdue est signalé comme **non confirmé** : consulter l’historique avant de
-réessayer, car le serveur peut avoir enregistré le fichier. Aucun renvoi automatique
-n’est effectué. La conversation destinataire est capturée avant la lecture du fichier.
+The desktop client uses the native `webrtc-java` engine (`dev.onvoid.webrtc`) and its JavaFX `VideoView` integration. Audio/video capture no longer depends on `navigator.mediaDevices`, `getUserMedia` or `RTCPeerConnection` inside JavaFX WebView. The WebView remains responsible for the existing messenger UI and call accept/reject controls; a native JavaFX call window renders video and owns the native media lifecycle.
 
-Un téléchargement est écrit dans un fichier temporaire `.chatflow-*.part` du dossier
-choisi, puis publié seulement après une écriture complète. Le remplacement d’un
-fichier existant utilise un déplacement atomique ; si le support ne le permet pas,
-l’enregistrement échoue sans modifier l’original et invite à choisir un autre dossier.
-Les fichiers incomplets sont nettoyés après échec. Une erreur de nettoyage ne masque
-pas la cause initiale ; côté client elle est également signalée à l’utilisateur.
-Le serveur supprime ses fichiers créés si la transaction échoue. Une trame TCP
-interrompue avant sa fin de ligne est refusée, même si son contenu partiel est valide.
+### Call flow
 
-Tests du stockage, du protocole et des écritures locales, avec Docker disponible :
+1. The caller sends `CALL_START` through the existing TCP socket server (port `5050`).
+2. The receiver gets `CALL_INCOMING` on the existing authenticated `EVENTS` connection and accepts or rejects.
+3. After acceptance, both desktop clients create a native WebRTC peer. Exactly one peer is polite: the receiver.
+4. The native engine generates SDP and ICE messages. The client maps them to the existing `OFFER`, `ANSWER` and `ICE_CANDIDATE` call-signal types and sends them over the existing TCP protocol.
+5. WebRTC negotiates the media path and sends audio/video peer-to-peer, preferring UDP where available. STUN assists discovery; TURN credentials can be supplied for restrictive networks.
+6. Ending, rejecting, disconnecting or closing the messenger releases the peer, microphone, camera and native runtime.
+
+The Docker server continues to handle authentication, call authorization, signaling and PostgreSQL persistence only. It does not capture, mix or relay media. The native WebRTC dependencies are excluded from the shaded server JAR and remain client-side dependencies.
+
+### Run on Ubuntu
+
+Install the desktop native runtime libraries if they are missing:
 
 ```bash
-mvn -B -Dapi.version=1.44 -Dtest=AttachmentFilesTest,SocketFramesTest,AttachmentSocketIntegrationTest,PieceJointeDAOTest,SocketClientTest test
+sudo apt-get update
+sudo apt-get install -y libx11-6 libxext6 libxfixes3 libxdamage1 libxtst6 libxrandr2 libxcomposite1 libglib2.0-0 libgbm1 libdrm2
 ```
 
-Le test JavaFX décrit ci-dessus vérifie aussi les types refusés, une réponse de
-téléchargement tronquée, un fichier introuvable, une confirmation d’envoi perdue
-et la reprise après erreur avec deux clients et le vrai serveur Compose. Les erreurs
-d’écriture locale sont injectées dans `AttachmentFilesTest` (écriture partielle,
-droits, dossier absent, publication et nettoyage impossibles) ; ces tests vérifient
-la conservation de l’original et l’absence de fichier final incomplet.
-
-### Sprint 4 — Protocole Socket des appels
-
-Le client envoie une commande par connexion TCP sur le port 5050. Les
-notifications arrivent sur la connexion persistante ouverte avec `EVENTS`
-et le jeton du compte. Côté Java, utiliser `SocketService.startCall` et
-`SocketService.listenEvents`. Le client attend l’événement `CONNECTED` pour
-confirmer que son canal d’événements est prêt. Les appels réseau de
-l’interface doivent rester hors du thread JavaFX.
-
-Sur le fil, les champs sont séparés par des tabulations et la trame se termine
-par un saut de ligne. Le premier champ est littéral. Chacun des autres champs
-est encodé en UTF-8 puis en Base64 URL sans remplissage.
-
-| Trame | Champs après le premier champ, avant encodage |
-| --- | --- |
-| `EVENTS` | Jeton de session. La connexion reste ouverte après `OK` et reçoit ensuite les événements. |
-| `CALL_START` | Jeton de l’appelant, identifiant numérique du destinataire, type `AUDIO` ou `VIDEO`. |
-| `CALL_ACCEPT` | Jeton du destinataire, `callId` reçu dans `CALL_INCOMING`. |
-| `CALL_REJECT` | Jeton du destinataire, `callId` reçu dans `CALL_INCOMING`. |
-| `CALL_END` | Jeton de l’un des deux participants, `callId` de l’appel. |
-| `CALL_SIGNAL` | Jeton de l’un des deux participants, `callId`, type du signal et contenu du signal. |
-| `OK` pour une commande d’état | Objet JSON décrivant l’appel et son nouvel état. |
-| `OK` pour `CALL_SIGNAL` | Objet JSON `{"sent":true}` après une écriture réussie vers l’autre participant. |
-| `ERROR` pour une commande d’appel | Message texte retourné au demandeur, remonté comme `SocketClient.ServerException`. |
-| `EVENT` | Objet JSON avec `event` et `data`. Les événements d’état contiennent l’objet d’appel. Pour `CALL_SIGNAL`, voir le contenu ci-dessous. |
-
-L’objet d’appel contient `callId`, `callerId`, `receiverId`, `type`,
-`status: "RINGING"` et `createdAt` (date ISO 8601). Le serveur déduit
-l’appelant de son jeton. Il exige une conversation privée commune et refuse
-notamment un destinataire indisponible, un appel vers soi-même, un type invalide
-ou un second appel actif pour l’un des participants.
-
-Seules les connexions d’événements du destinataire reçoivent `CALL_INCOMING`.
-L’appelant reçoit `OK` sur sa connexion de requête après l’écriture réussie de
-l’événement sur au moins une connexion du destinataire. Cette écriture ne
-constitue pas un accusé de réception applicatif. Si aucune écriture ne réussit,
-le serveur passe l’appel encore en sonnerie à `MISSED` et renvoie `ERROR`.
-Une coupure sur la connexion de requête peut laisser le résultat inconnu du
-client, qui ne doit donc pas renvoyer automatiquement la commande.
-
-Pour répondre à un appel, utiliser `SocketService.acceptCall` ou
-`SocketService.rejectCall`. Seul le destinataire peut décider, tant que l’appel
-est dans l’état `RINGING`. Une seconde décision ou une décision envoyée par
-l’appelant est rejetée avec `ERROR`. Le serveur exige que le canal d’événements
-de l’appelant soit connecté au moment du contrôle d’acceptation.
-
-Après enregistrement de la décision, le destinataire reçoit l’objet d’appel
-dans la réponse `OK`, avec `status: "ACCEPTED"` ou `status: "REJECTED"`.
-Le serveur publie l’objet correspondant à l’appelant sur son canal
-`EVENTS` avec `CALL_ACCEPTED` ou `CALL_REJECTED`. Une coupure de ce canal
-peut empêcher la réception de l’événement même si la décision est enregistrée.
-Un appel refusé ne bloque plus le démarrage d’un nouvel appel.
-
-L’appelant ou le destinataire peut terminer l’appel avec
-`SocketService.endCall`. Un appel en `ACCEPTED` passe à `ENDED`. La fin
-d’un appel encore en `RINGING` le fait passer à `MISSED`. Le participant
-qui envoie la commande reçoit l’état final dans la réponse `OK`. Le serveur
-publie aussi `CALL_ENDED` avec ce même objet sur les canaux `EVENTS` des
-deux participants connectés, y compris l’auteur de la commande. Une
-commande répétée ou émise par un tiers retourne `ERROR`. Les participants
-peuvent démarrer un nouvel appel après la transition.
-
-Une fois l’appel en `ACCEPTED`, chaque participant peut utiliser
-`SocketService.signalCall` pour envoyer une offre SDP (`OFFER`), une
-réponse SDP (`ANSWER`) ou un candidat ICE (`ICE_CANDIDATE`).
-Le contenu est une chaîne non vide et non blanche de 65 536 unités UTF-16
-maximum. Le serveur le relaie tel quel. Les clients doivent utiliser le même
-format de contenu, par exemple du SDP multiligne ou un candidat ICE sérialisé
-en JSON.
-
-Seul l’autre participant reçoit l’événement `CALL_SIGNAL` sur son canal
-`EVENTS`. Son champ `data` contient `callId`, `fromUserId` (déduit du
-jeton), `signalType` (en majuscules) et `payload`. Un appel qui n’est pas
-accepté, un expéditeur hors de l’appel, un signal invalide ou l’absence de
-connexion joignable chez l’autre participant entraîne une réponse `ERROR`.
-`{"sent":true}` confirme une écriture Socket côté serveur. La réception
-par le client et l’établissement d’une connexion média se vérifient séparément.
-
-#### Routage des événements et droits par appel
-
-Le jeton identifie le compte qui envoie la requête ou ouvre le canal `EVENTS`.
-Le serveur choisit les destinataires à partir de l’appel enregistré. Pour
-`CALL_START`, le destinataire demandé doit partager une conversation privée
-avec l’appelant. Ensuite, connaître un `callId` ou partager une conversation
-avec l’un des participants ne donne aucun droit sur cet appel.
-
-| Événement | Comptes qui le reçoivent sur leurs connexions `EVENTS` |
-| --- | --- |
-| `CALL_INCOMING` | Le destinataire de l’appel. |
-| `CALL_ACCEPTED`, `CALL_REJECTED` | L’appelant. |
-| `CALL_SIGNAL` | L’autre participant, déterminé à partir du compte émetteur. |
-| `CALL_ENDED` | Les deux participants encore joignables, y compris celui qui termine l’appel si son canal est ouvert. |
-
-Seul le destinataire peut accepter ou refuser. Chaque participant peut
-terminer l’appel et transmettre un signal dans les états prévus par le
-protocole. Un compte tiers reçoit `ERROR` s’il tente l’une de ces actions.
-
-#### Déconnexions et erreurs Socket
-
-Quand le serveur détecte la fermeture ou la rupture du dernier canal
-`EVENTS` d’un participant, il met fin à ses appels en cours. Un appel en
-`RINGING` passe à `MISSED` et un appel en `ACCEPTED` passe à `ENDED`.
-`CALL_ENDED` informe les participants encore joignables de l’état enregistré.
-Si le compte conserve un autre canal d’événements, l’appel continue.
-Le traitement dépend de la détection de la coupure par TCP. Une perte de réseau
-silencieuse peut donc prendre du temps à être détectée.
-
-Côté client, une fermeture inattendue du canal `EVENTS` est remontée au
-callback d’erreur de `listenEvents`. Après la fin de l’appel, les participants
-peuvent établir un nouvel appel lorsque le canal est de nouveau disponible.
-Les événements manqués pendant la coupure ne sont pas rejoués.
-
-Une coupure sur la connexion courte d’une commande est distincte de la perte
-du canal `EVENTS`. Une réponse `ERROR` du serveur produit une
-`SocketClient.ServerException`. Une réponse absente ou incomplète produit une
-`IOException` de transport. Dans ce dernier cas, la commande peut avoir été
-appliquée. Par exemple, si la réponse à `CALL_END` est perdue, le canal
-`EVENTS` encore ouvert peut recevoir `CALL_ENDED`. Le client ne doit pas
-relancer automatiquement la commande.
-
-#### Validation du cycle de bout en bout
-
-Le scénario `twoPeersCompleteACallAndCanCallAgain` utilise deux
-`SocketService` indépendants, un serveur TCP réel et un PostgreSQL isolé
-sous Docker. Il exécute le même parcours pour les types `AUDIO` et `VIDEO`.
-
-| Étape | Contrôle effectué |
-| --- | --- |
-| Démarrage | L’appelant reçoit `RINGING`. Le destinataire reçoit `CALL_INCOMING` avec les données du même appel. |
-| Acceptation et signalisation | Le destinataire reçoit `ACCEPTED` et l’appelant reçoit `CALL_ACCEPTED`. L’offre et la réponse transitent entre les deux clients. Les candidats ICE sont relayés dans les deux sens. |
-| Fin | L’appelant reçoit `ENDED`. Les deux clients reçoivent `CALL_ENDED`, le serveur refuse les signaux tardifs et aucun appel actif ne reste en base. |
-| Nouvel appel en sens inverse | L’ancien destinataire appelle à son tour. Le nouvel appel possède un autre identifiant. Le refus déclenche `CALL_REJECTED` et libère à nouveau les participants. |
-
-La suite contient aussi les scénarios ciblés de routage à trois clients et de
-coupure TCP. Le test de bout en bout porte sur la signalisation Java Socket,
-avec des données SDP et ICE de test. Le transport audio et vidéo, les
-périphériques et l’interface JavaFX relèvent de validations séparées.
-
-Résultat de la validation locale du 17 décembre 2026. Les deux cycles ont
-réussi. Maven a terminé avec 55 tests réussis, dont les 16 scénarios Socket
-d’appel. Le scénario graphique JavaFX à activation explicite était désactivé.
-
-Utiliser JDK 21 et démarrer Docker avant de lancer les tests.
+Then rebuild and launch the client (keep the Docker server/database running):
 
 ```bash
-mvn -B -Dapi.version=1.44 -Dtest=CallSocketIntegrationTest test
-mvn -B -Dapi.version=1.44 clean verify
+mvn clean javafx:run
 ```
+
+Optional TURN configuration is passed to the desktop JVM, not Docker:
+
+```bash
+mvn javafx:run -Djavafx.args="-Dchaflow.turn.url=turn:YOUR_TURN_HOST:3478 -Dchaflow.turn.username=YOUR_USERNAME -Dchaflow.turn.password=YOUR_PASSWORD"
+```
+
+The default STUN URL is `stun:stun.l.google.com:19302` and can be overridden with `-Dchaflow.stun=stun:HOST:PORT`. Public STUN alone does not guarantee connectivity through symmetric NAT or restrictive firewalls; production deployment needs a properly configured TURN service and secure credential delivery. Never commit TURN passwords.
+
+### Verification status and limitations
+
+The source now contains the native WebRTC client, TCP signaling adapter, JavaFX call window, and cleanup wiring. A successful ZIP build/integrity check does not prove device access or end-to-end calling. Run Maven compilation and test with two separate desktop clients on the target OS, verify microphone/camera permissions and devices, and validate TURN fallback on a network that blocks direct peer connectivity.

@@ -26,6 +26,6 @@ public final class ChatService {
     public Map<String,Object> acceptCall(String token,long callId)throws IOException{return socket.acceptCall(token,callId);}
     public Map<String,Object> rejectCall(String token,long callId)throws IOException{return socket.rejectCall(token,callId);}
     public Map<String,Object> endCall(String token,long callId)throws IOException{return socket.endCall(token,callId);}
-    public Map<String,Object> signalCall(String token,long callId,String type,String payload)throws IOException{return socket.signalCall(token,callId,type,payload);}
+    public Map<String,Object> sendCallSignal(String token,long callId,String type,String payload)throws IOException{return socket.sendCallSignal(token,callId,type,payload);}
     public SocketClient.EventConnection listenEvents(String token, Consumer<Map<String,Object>> onEvent, Consumer<Exception> onError){return socket.listenEvents(token,onEvent,onError);}
 }

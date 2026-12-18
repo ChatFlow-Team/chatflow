@@ -80,7 +80,6 @@ public final class CallDAO {
             }
         }
     }
-
     public Call transition(long callId, long actorId, CallStatus target) throws SQLException {
         try (Connection c = dataSource.getConnection()) {
             c.setAutoCommit(false);
@@ -169,4 +168,3 @@ public final class CallDAO {
                 created.toInstant(), answered == null ? null : answered.toInstant(), ended == null ? null : ended.toInstant());
     }
 }
-
