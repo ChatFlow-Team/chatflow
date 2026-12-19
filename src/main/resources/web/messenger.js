@@ -10,15 +10,11 @@ const attach = byId('attach');
 
 const drafts = new Map();
 const pending = new Set();
-const downloading = new Set();
-
-let attachmentBusy = false;
-let failedAttachment = null;
 let accountId;
 let selectedId;
 let conversations = [];
-let imageLightbox;
-let imageLightboxImage;
+let activeCall = null;
+let isCallInitiator = false;
 
 // Conserver un seul contexte audio
 let audioContext = null;
@@ -114,46 +110,6 @@ function element(tag, classes, text) {
   if (text != null) node.textContent = text;
 
   return node;
-}
-
-function downloadIcon() {
-  const namespace = 'http://www.w3.org/2000/svg';
-  const icon = document.createElementNS(namespace, 'svg');
-  icon.setAttribute('viewBox', '0 0 24 24');
-  icon.setAttribute('aria-hidden', 'true');
-  const path = document.createElementNS(namespace, 'path');
-  path.setAttribute('d', 'M12 3v12m0 0 5-5m-5 5-5-5M5 19h14');
-  path.setAttribute('fill', 'none');
-  path.setAttribute('stroke', 'currentColor');
-  path.setAttribute('stroke-width', '2');
-  path.setAttribute('stroke-linecap', 'round');
-  path.setAttribute('stroke-linejoin', 'round');
-  icon.append(path);
-  return icon;
-}
-
-function showImagePreview(preview) {
-  if (!imageLightbox) {
-    imageLightbox = element('dialog', 'image-lightbox');
-    imageLightbox.setAttribute('aria-label', 'Aperçu de l’image');
-    imageLightboxImage = element('img', 'image-lightbox-image');
-    const close = element('button', 'image-lightbox-close', '×');
-    close.type = 'button';
-    close.setAttribute('aria-label', 'Fermer l’aperçu');
-    imageLightbox.append(close, imageLightboxImage);
-    close.addEventListener('click', () => imageLightbox.close());
-    imageLightbox.addEventListener('click', event => {
-      if (event.target === imageLightbox) imageLightbox.close();
-    });
-    imageLightbox.addEventListener('close', () => {
-      imageLightboxImage.removeAttribute('src');
-    });
-    document.body.append(imageLightbox);
-  }
-
-  imageLightboxImage.src = preview.src;
-  imageLightboxImage.alt = preview.alt;
-  imageLightbox.showModal();
 }
 
 function initials(name) {
@@ -428,7 +384,7 @@ function selectConversation(id, name, username, status) {
 
     message.value = drafts.get(id) || '';
     message.disabled = false;
-    attach.disabled = attachmentBusy;
+    attach.disabled = false;
     send.disabled = pending.has(id);
 
     byId('messages').replaceChildren(
@@ -441,6 +397,8 @@ function selectConversation(id, name, username, status) {
   }
 
   showContact(name, username, status);
+  byId('audio-call').disabled = false;
+  byId('video-call').disabled = false;
   renderConversations();
 }
 
@@ -506,37 +464,18 @@ function showMessages(id, payload) {
       avatar.title = entry.displayName || entry.username;
       line.append(avatar);
     }
-    let sideAction = null;
-
-    const bubble = element(
-        'div',
-        mine ? 'message-bubble message-sent' : 'message-bubble'
-    );
-
+    const bubble = element('div', mine ? 'message-bubble message-sent' : 'message-bubble');
     if (entry.attachment) {
       const file = entry.attachment;
-      const isImage = String(file.contentType || '').startsWith('image/')
-        && Number(file.byteSize || 0) <= 4 * 1024 * 1024;
-
-      const download = element('button', isImage ? 'attachment-download-overlay' : 'attachment-download');
+      const download = element('button', 'break-all text-left text-sm font-semibold underline', '📎 ' + file.filename + ' · Télécharger');
       download.type = 'button';
-      download.setAttribute('aria-label', 'Télécharger ' + file.filename);
-      download.title = 'Télécharger ' + file.filename;
-      download.append(downloadIcon());
-      download.addEventListener('click', () => window.chatflow.downloadAttachment(String(file.id), file.filename));
-
-      if (isImage) {
-        const frame = element('div', 'message-image-frame');
-        const previewButton = element('button', 'message-image-button');
-        previewButton.type = 'button';
-        previewButton.setAttribute('aria-label', 'Afficher l’image en grand : ' + file.filename);
-        const preview = element('img', 'message-image-preview');
+      download.addEventListener('click', () => window.chatflow.downloadAttachment(String(file.id)));
+      bubble.append(download);
+      if (String(file.contentType || '').startsWith('image/') && Number(file.byteSize || 0) <= 4 * 1024 * 1024) {
+        const preview = element('img', 'mt-2 max-h-56 max-w-full rounded-lg object-contain');
         preview.dataset.attachmentId = String(file.id);
         preview.alt = file.filename;
-        previewButton.append(preview);
-        previewButton.addEventListener('click', () => showImagePreview(preview));
-        frame.append(previewButton, download);
-        bubble.append(frame);
+        bubble.append(preview);
         window.chatflow.previewAttachment(String(file.id));
       }
 
@@ -559,7 +498,6 @@ function showMessages(id, payload) {
     );
 
     line.append(bubble);
-    if (sideAction) line.append(sideAction);
     list.append(line);
   }
 
@@ -694,6 +632,80 @@ function messageFinished(id, body, successful) {
   if (successful && message.value.trim() === body) message.value = '';
 }
 
+function showCallPanel(title, status) {
+  byId('call-title').textContent = title;
+  byId('call-status').textContent = status;
+  byId('call-panel').hidden = false;
+}
+
+function callData(payload) {
+  return typeof payload === 'string' ? JSON.parse(payload) : payload;
+}
+
+function incomingCall(payload) {
+  const call = callData(payload);
+  if (activeCall) {
+    window.chatflow.rejectCall(String(call.callId));
+    return;
+  }
+  activeCall = call;
+  isCallInitiator = false;
+  showCallPanel(call.type === 'VIDEO' ? 'Appel vidéo entrant' : 'Appel audio entrant', 'Un contact vous appelle.');
+  byId('accept-call').hidden = false;
+  byId('reject-call').hidden = false;
+  byId('end-call').hidden = true;
+  byId('accept-call').disabled = false;
+  byId('call-video-stage').hidden = true;
+}
+
+function outgoingCallStarted(payload) {
+  activeCall = callData(payload);
+  isCallInitiator = true;
+  showCallPanel(activeCall.type === 'VIDEO' ? 'Appel vidéo' : 'Appel audio', 'Appel envoyé. En attente de réponse…');
+  byId('accept-call').hidden = true;
+  byId('reject-call').hidden = true;
+  byId('end-call').hidden = false;
+}
+
+function callAcceptedLocally(payload) {
+  activeCall = callData(payload);
+  isCallInitiator = false;
+  showCallPanel(activeCall.type === 'VIDEO' ? 'Appel vidéo' : 'Appel audio', 'Connexion sécurisée en cours…');
+  byId('accept-call').hidden = true;
+  byId('reject-call').hidden = true;
+  byId('end-call').hidden = false;
+}
+
+function remoteCallAccepted(payload) {
+  const call = callData(payload);
+  if (!activeCall || String(activeCall.callId) !== String(call.callId)) return;
+  byId('call-status').textContent = 'Votre contact a accepté. Initialisation du moteur WebRTC natif…';
+}
+
+function cleanupCall(message) {
+  byId('call-panel').hidden = true;
+  byId('call-video-stage').hidden = true;
+  byId('accept-call').disabled = false;
+  byId('accept-call').hidden = true;
+  byId('reject-call').hidden = true;
+  byId('end-call').hidden = true;
+  activeCall = null;
+  isCallInitiator = false;
+  if (message) showStatus(message);
+}
+
+function remoteCallRejected(payload) {
+  const call = callData(payload);
+  if (activeCall && String(activeCall.callId) === String(call.callId)) cleanupCall('Votre appel a été refusé.');
+}
+
+function remoteCallEnded(payload) {
+  const call = callData(payload);
+  if (activeCall && String(activeCall.callId) === String(call.callId)) cleanupCall('Appel terminé.');
+}
+
+function callFinished(message) { cleanupCall(message); }
+
 window.chatflowReady = function () {
   byId('search-form').addEventListener('submit', event => {
     event.preventDefault();
@@ -733,64 +745,33 @@ window.chatflowReady = function () {
   // Sélection et validation d'un fichier
   attachment.addEventListener('change', () => {
     const file = attachment.files && attachment.files[0];
-
-    if (!file || attachmentBusy || !selectedId) {
-      return;
-    }
-
-    // Vérifier si le fichier est vide
-    if (file.size === 0) {
-      showStatus(
-          'Le fichier est vide. Choisissez un autre fichier.',
-          'error'
-      );
-
+    if (!file) return;
+    if (file.size > 12 * 1024 * 1024) {
+      showStatus('Fichier trop volumineux (maximum 12 Mo).');
       attachment.value = '';
       return;
     }
-
-    // Vérifier la taille maximale
-    if (file.size > MAX_ATTACHMENT_SIZE) {
-      showStatus(
-          'Fichier trop volumineux. La taille maximale autorisée est de 12 Mo.',
-          'error'
-      );
-
+    const reader = new FileReader();
+    reader.onload = () => {
+      const encoded = String(reader.result).split(',', 2)[1] || '';
+      window.chatflow.upload(file.name, file.type || 'application/octet-stream', encoded);
       attachment.value = '';
-      return;
-    }
-
-    // Vérifier le format du fichier
-    if (!isAllowedFile(file)) {
-      showStatus(
-          'Format non autorisé. Formats acceptés : PNG, JPG, JPEG, GIF, WEBP, PDF, DOC, DOCX et TXT.',
-          'error'
-      );
-
-      attachment.value = '';
-      return;
-    }
-
-    // Conserver le fichier pour permettre une nouvelle tentative
-    failedAttachment = {
-      file: file,
-      conversationId: String(selectedId),
-      base64: null
     };
-
-    startAttachmentUpload(failedAttachment);
+    reader.onerror = () => showStatus('Impossible de lire ce fichier.');
+    reader.readAsDataURL(file);
   });
   byId('audio-call').addEventListener('click', () => window.chatflow.startCall('AUDIO'));
   byId('video-call').addEventListener('click', () => window.chatflow.startCall('VIDEO'));
   byId('accept-call').addEventListener('click', () => {
-    const callId = byId('incoming-call').dataset.callId;
-    byId('incoming-call').hidden = true;
-    if (callId) window.chatflow.acceptCall(callId);
+    if (!activeCall) return;
+    byId('accept-call').disabled = true;
+    window.chatflow.acceptCall(String(activeCall.callId));
   });
   byId('reject-call').addEventListener('click', () => {
-    const callId = byId('incoming-call').dataset.callId;
-    byId('incoming-call').hidden = true;
-    if (callId) window.chatflow.rejectCall(callId);
+    if (activeCall) window.chatflow.rejectCall(String(activeCall.callId));
+  });
+  byId('end-call').addEventListener('click', () => {
+    if (activeCall) window.chatflow.endCall(String(activeCall.callId));
   });
   byId('logout').addEventListener('click', () => {
     byId('logout').disabled = true;
@@ -844,55 +825,10 @@ function refreshSearch() {
   }
 }
 
-function liveConnectionFailed(message) {
-  const banner = byId('live-status');
-  banner.textContent =
-      'Connexion temps réel interrompue. Nouvelle tentative automatique en cours… ' +
-      message;
-  banner.hidden = false;
-  banner.dataset.state = 'reconnecting';
-}
-
-function liveConnectionRestored() {
-  const banner = byId('live-status');
-  banner.textContent = 'Connexion temps réel rétablie.';
-  banner.dataset.state = 'connected';
-  banner.hidden = false;
-  window.setTimeout(() => {
-    if (banner.dataset.state === 'connected') banner.hidden = true;
-  }, 3500);
-}
-
-// --------------------------------------------------
-// RESULTAT DE L'ENVOI D'UNE PIECE JOINTE
-// --------------------------------------------------
-
-function attachmentFinished(message, successful = false) {
-  attachmentBusy = false;
-
-  attach.disabled = !selectedId;
-
-  if (successful) {
-    // Envoi réussi
-    failedAttachment = null;
-    attachment.value = '';
-
-    showStatus(message, 'success');
-
-  } else {
-    // Envoi échoué : garder le fichier pour réessayer
-    showStatus(message, 'error', true);
-  }
-}
-
-// --------------------------------------------------
-// RESULTAT DU TELECHARGEMENT
-// --------------------------------------------------
-
-function attachmentDownloadFinished(blobId, message) {
-  downloading.delete(blobId);
-  document.querySelectorAll('button[data-download-id]').forEach(button => {
-    if (button.dataset.downloadId === blobId) button.disabled = false;
-  });
-  showStatus(message);
-}
+window.incomingCall = incomingCall;
+window.outgoingCallStarted = outgoingCallStarted;
+window.callAcceptedLocally = callAcceptedLocally;
+window.remoteCallAccepted = remoteCallAccepted;
+window.remoteCallRejected = remoteCallRejected;
+window.remoteCallEnded = remoteCallEnded;
+window.callFinished = callFinished;

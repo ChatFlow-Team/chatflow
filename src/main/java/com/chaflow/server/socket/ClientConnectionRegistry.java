@@ -31,6 +31,7 @@ public final class ClientConnectionRegistry {
         });
         return subscriber;
     }
+
     public boolean isConnected(long userId) {
         Set<Subscriber> connections = subscribers.get(userId);
         return connections != null && !connections.isEmpty();
@@ -91,6 +92,8 @@ public final class ClientConnectionRegistry {
             this.socket = socket;
             this.writer = writer;
         }
+
+        public long userId() { return userId; }
 
         private void send(String line) throws IOException {
             synchronized (writer) {

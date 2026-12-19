@@ -1,4 +1,5 @@
 package com.chaflow.server.model;
+
 import com.chaflow.server.enums.CallStatus;
 import com.chaflow.server.enums.CallType;
 import java.time.Instant;

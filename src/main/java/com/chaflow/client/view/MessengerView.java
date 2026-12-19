@@ -17,6 +17,7 @@ import javafx.scene.control.ButtonType;
 import javafx.scene.control.Label;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
+import javafx.scene.layout.VBox;
 import javafx.scene.web.WebView;
 import javafx.stage.FileChooser;
 import javafx.stage.Stage;
@@ -468,6 +469,10 @@ public final class MessengerView {
             });
         }
 
+        public void sendCallSignal(String callId, String signalType, String payload) {
+            run(() -> chat.sendCallSignal(account.token(), Long.parseLong(callId), signalType, payload));
+        }
+
         public void downloadAttachment(String blobId) {
             status("Téléchargement de la pièce jointe…");
 
@@ -555,6 +560,12 @@ public final class MessengerView {
             if (id <= 0) { finishCall("Appel terminé."); return; }
             run(() -> chat.endCall(account.token(), id));
             finishCall("Appel terminé.");
+        }
+
+        public void endCall(String callId) {
+            long id = Long.parseLong(callId);
+            activeCallId = id;
+            endCall();
         }
 
         public void logout() {

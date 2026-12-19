@@ -78,99 +78,11 @@
   .conversation-avatar { @apply bg-canvas text-ink; }
   .conversation-row[aria-current="true"] { @apply border-action bg-lavender text-action; }
   .conversation-row[aria-current="true"] .avatar { @apply bg-action text-white; }
-  .message-line { @apply flex w-full min-w-0 items-end gap-2; }
+  .message-line { @apply flex min-w-0 items-end gap-[7px]; }
   .message-bubble {
-    @apply flex w-fit min-w-[90px] max-w-[75%] flex-col gap-1.5 rounded-xl border border-line px-[13px] py-2.5 text-[13px];
-    overflow-wrap: anywhere;
-    background-color: #f1eff7;
-    color: #29243a;
+    @apply flex w-[309px] max-w-[85%] flex-col gap-1 break-words rounded-xl border border-line bg-white p-[11px] text-[13px];
   }
-  .message-bubble p:first-child {
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    line-height: 1.5;
-  }
-  .message-bubble p:last-child {
-    align-self: flex-end;
-    font-size: 10px;
-    line-height: 1;
-    color: #736e82;
-  }
-  .message-sent {
-    border-radius: .75rem .75rem .1875rem .75rem;
-    border-color: #beaeec;
-    background-color: #e0d7fa;
-    color: #29243a;
-  }
-  .message-sent p:last-child { color: #645882; }
-  
-  .message-image-preview {
-    width: 200px;
-    max-width: 100%;
-    height: 150px;
-    object-fit: cover;
-  }
-  .message-image-frame { position: relative; width: 200px; max-width: 100%; }
-  .message-image-button {
-    @apply block max-w-full overflow-hidden rounded-lg;
-    cursor: zoom-in;
-  }
-  .message-image-preview {
-    width: 200px;
-    max-width: 100%;
-    height: 150px;
-    object-fit: cover;
-  }
-  .attachment-download-overlay {
-    position: absolute;
-    right: 6px;
-    bottom: 6px;
-    display: flex;
-    width: 28px;
-    height: 28px;
-    align-items: center;
-    justify-content: center;
-    border-radius: 9999px;
-    background: rgb(0 0 0 / 55%);
-    color: #fff;
-  }
-  .attachment-download-overlay:hover { background: rgb(0 0 0 / 75%); }
-  .attachment-download {
-    @apply flex h-8 w-8 shrink-0 items-center justify-center self-center rounded-full border border-line bg-white text-action;
-  }
-  .attachment-download:hover { background-color: #eee9ff; }
-  .attachment-download svg,
-  .attachment-download-overlay svg { width: 16px; height: 16px; }
-  .image-lightbox {
-    max-width: calc(100vw - 32px);
-    max-height: calc(100vh - 32px);
-    overflow: visible;
-    border: 0;
-    padding: 0;
-    background: transparent;
-  }
-  .image-lightbox::backdrop { background: rgb(0 0 0 / 80%); }
-  .image-lightbox-image {
-    display: block;
-    max-width: 90vw;
-    max-height: 85vh;
-    border-radius: 8px;
-    object-fit: contain;
-  }
-  .image-lightbox-close {
-    position: fixed;
-    top: 16px;
-    right: 20px;
-    display: flex;
-    width: 40px;
-    height: 40px;
-    align-items: center;
-    justify-content: center;
-    border-radius: 9999px;
-    background: white;
-    color: #191b32;
-    font-size: 28px;
-  }
+  .message-sent { @apply border-action bg-action text-white; }
   .contact-action {
     @apply rounded border border-line px-2 py-1 text-xs font-semibold text-action hover:bg-lavender disabled:opacity-60;
   }
@@ -183,4 +95,18 @@
 @media (max-width: 650px) {
   .messenger-sidebar { width: 40%; padding: 10px; }
   .conversation-avatar { display: none; }
+}
+
+
+@layer components {
+  .call-header-button { @apply rounded-lg border border-white/25 px-2.5 py-[7px] text-[11px] font-semibold text-white; }
+  .call-header-button:disabled { @apply cursor-not-allowed opacity-40; }
+  .call-overlay { @apply fixed inset-0 z-50 flex items-center justify-center bg-[#0f172a]/70 p-5; }
+  .call-overlay[hidden] { display: none; }
+  .call-card { @apply w-full max-w-[560px] rounded-[18px] bg-white p-6 text-center shadow-2xl; }
+  .call-video-stage { @apply relative mt-4 aspect-video overflow-hidden rounded-xl bg-[#111827]; }
+  .call-video-stage video#remote-video { width: 100%; height: 100%; object-fit: cover; }
+  .call-video-stage video#local-video { position: absolute; right: 12px; bottom: 12px; width: 25%; max-height: 34%; border: 2px solid white; border-radius: 8px; object-fit: cover; }
+  .call-action { @apply min-w-[100px] rounded-lg px-4 py-2.5 text-[13px] font-semibold; }
+  .call-danger { @apply bg-red-600 text-white hover:bg-red-700; }
 }
