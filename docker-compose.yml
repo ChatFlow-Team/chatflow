@@ -21,6 +21,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      network: host
     container_name: chaflow-socket-server
     depends_on:
       postgres:
