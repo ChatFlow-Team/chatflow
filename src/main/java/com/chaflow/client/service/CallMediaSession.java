@@ -1,7 +1,5 @@
 package com.chaflow.client.service;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.onvoid.webrtc.client.Peer;
 import dev.onvoid.webrtc.client.PeerOptions;
 import dev.onvoid.webrtc.client.SignalMessage;
@@ -9,14 +7,11 @@ import dev.onvoid.webrtc.client.WebRtc;
 import dev.onvoid.webrtc.client.javafx.VideoView;
 import javafx.application.Platform;
 
-import java.util.Locale;
 import java.util.Objects;
 import java.util.function.Consumer;
 
 /** Owns the native WebRTC runtime, local media tracks and the remote JavaFX video view. */
 public final class CallMediaSession implements AutoCloseable {
-    private static final ObjectMapper JSON = new ObjectMapper();
-
     private final WebRtc rtc;
     private final Peer peer;
     private final VideoView remoteVideo = new VideoView();
@@ -64,19 +59,11 @@ public final class CallMediaSession implements AutoCloseable {
 
     /** Maps a native signaling message to the server's strict signal enum. */
     public static String signalType(String payload) {
-        try {
-            JsonNode root = JSON.readTree(payload);
-            String type = root.path("type").asText("").toLowerCase(Locale.ROOT);
-            return switch (type) {
-                case "offer" -> "OFFER";
-                case "answer" -> "ANSWER";
-                case "candidate", "ice_candidate", "ice-candidate" -> "ICE_CANDIDATE";
-                default -> throw new IllegalArgumentException("Type de signal WebRTC inconnu : " + type);
-            };
-        } catch (Exception error) {
-            if (error instanceof IllegalArgumentException illegal) throw illegal;
-            throw new IllegalArgumentException("Signal WebRTC invalide.", error);
-        }
+        return switch (SignalMessage.fromJson(payload).type()) {
+            case OFFER -> "OFFER";
+            case ANSWER -> "ANSWER";
+            case CANDIDATE, END_OF_CANDIDATES -> "ICE_CANDIDATE";
+        };
     }
 
     @Override public void close() {
