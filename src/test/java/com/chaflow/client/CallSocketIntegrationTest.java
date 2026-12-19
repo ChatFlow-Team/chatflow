@@ -13,16 +13,22 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.testcontainers.containers.PostgreSQLContainer;
@@ -292,6 +298,175 @@ class CallSocketIntegrationTest {
             assertEquals("MESSAGE_RECEIVED", observerEvent.get("event"));
             var data = assertInstanceOf(Map.class, observerEvent.get("data"));
             assertEquals(observerConversation, assertInstanceOf(Number.class, data.get("conversationId")).longValue());
+        }
+    }
+
+    private enum Unauthenticated {
+        ABSENT_FIELD, NULL_TOKEN, EMPTY_TOKEN, INVALID_TOKEN, REVOKED_TOKEN;
+
+        String token(Peer revoked) {
+            return switch (this) {
+                case ABSENT_FIELD, NULL_TOKEN -> null;
+                case EMPTY_TOKEN -> "";
+                case INVALID_TOKEN -> "invalid-test-token";
+                case REVOKED_TOKEN -> revoked.token();
+            };
+        }
+    }
+
+    @ParameterizedTest(name = "Création refusée : {0}")
+    @EnumSource(Unauthenticated.class)
+    void unauthenticatedStartDoesNotCreateACall(Unauthenticated authentication) throws Exception {
+        try (Peer alice = new Peer(); Peer bob = new Peer(); Peer revoked = new Peer(false)) {
+            long conversation = alice.service.openDirect(alice.token(), bob.id());
+            revoked.service.openDirect(revoked.token(), bob.id());
+            // Await the explicit LOGOUT response before reusing the revoked token.
+            revoked.service.logout(revoked.token());
+            long before = callCount();
+            assertAuthenticationRefused(authentication, revoked, alice, "CALL_START", bob.id());
+            assertEquals(before, callCount(), "Une création refusée ne doit insérer aucun appel.");
+            assertEquals(0, activeCalls(alice.id()));
+            assertEquals(0, activeCalls(revoked.id()));
+            assertEventChannelsUnchanged(alice, bob, conversation);
+            assertLegitimateCallStillWorks(alice, bob);
+        }
+    }
+
+    private static Stream<Arguments> unauthenticatedActions() {
+        return Stream.of(Unauthenticated.values()).flatMap(authentication -> Stream.of(
+                Arguments.of(authentication, "CALL_ACCEPT", "RINGING"),
+                Arguments.of(authentication, "CALL_REJECT", "RINGING"),
+                Arguments.of(authentication, "CALL_END", "RINGING"),
+                Arguments.of(authentication, "CALL_END", "ACCEPTED"),
+                Arguments.of(authentication, "CALL_SIGNAL", "RINGING"),
+                Arguments.of(authentication, "CALL_SIGNAL", "ACCEPTED")));
+    }
+
+    @ParameterizedTest(name = "{1} refusé en état {2} : {0}")
+    @MethodSource("unauthenticatedActions")
+    void unauthenticatedActionPreservesCallAndDoesNotNotifyParticipants(
+            Unauthenticated authentication, String action, String status) throws Exception {
+        try (Peer alice = new Peer(); Peer bob = new Peer(); Peer revoked = new Peer(false)) {
+            long conversation = alice.service.openDirect(alice.token(), bob.id());
+            revoked.service.logout(revoked.token());
+            var ringing = alice.service.startCall(alice.token(), bob.id(), "AUDIO");
+            assertEquals(Map.of("event", "CALL_INCOMING", "data", ringing), bob.nextEvent());
+            long callId = ((Number) ringing.get("callId")).longValue();
+            if ("ACCEPTED".equals(status)) {
+                var accepted = bob.service.acceptCall(bob.token(), callId);
+                assertEquals(Map.of("event", "CALL_ACCEPTED", "data", accepted), alice.nextEvent());
+            }
+            List<Object> before = callSnapshot(callId);
+            long count = callCount();
+            assertAuthenticationRefused(authentication, revoked, bob, action, callId);
+            assertTrue(before.equals(callSnapshot(callId)),
+                    "Une requête refusée ne doit modifier aucun champ de l'appel.");
+            assertEquals(count, callCount());
+            assertEventChannelsUnchanged(alice, bob, conversation);
+
+            if ("RINGING".equals(status)) {
+                var accepted = bob.service.acceptCall(bob.token(), callId);
+                assertEquals("ACCEPTED", accepted.get("status"));
+                assertEquals(Map.of("event", "CALL_ACCEPTED", "data", accepted), alice.nextEvent());
+            }
+            assertRelayed(alice, bob, callId, "OFFER", "v=0\r\n");
+            assertRelayed(bob, alice, callId, "ANSWER", "v=0\r\n");
+            var ended = alice.service.endCall(alice.token(), callId);
+            assertEquals("ENDED", ended.get("status"));
+            assertEquals(Map.of("event", "CALL_ENDED", "data", ended), alice.nextEvent());
+            assertEquals(Map.of("event", "CALL_ENDED", "data", ended), bob.nextEvent());
+            assertEquals(0, activeCalls(alice.id()));
+            assertLegitimateCallStillWorks(alice, bob);
+        }
+    }
+
+    private static void assertAuthenticationRefused(Unauthenticated authentication, Peer revoked,
+                                                     Peer requester, String action, long target) throws Exception {
+        if (authentication == Unauthenticated.ABSENT_FIELD) {
+            // SocketClient encodes null as an empty field. Omit the field entirely here
+            // to exercise the server's missing-authentication branch as well.
+            try (Socket socket = new Socket("127.0.0.1", port)) {
+                socket.setSoTimeout(5000);
+                socket.getOutputStream().write((action + "\n").getBytes(StandardCharsets.UTF_8));
+                var reader = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
+                String response = SocketFrames.read(reader);
+                assertNotNull(response, "Le serveur doit répondre explicitement.");
+                String[] fields = response.split("\\t", -1);
+                assertEquals(2, fields.length);
+                assertEquals("ERROR", fields[0]);
+                assertTrue("Authentication required.".equals(new String(
+                        Base64.getUrlDecoder().decode(fields[1]), StandardCharsets.UTF_8)),
+                        "Le refus doit être un refus d'authentification explicite.");
+            }
+            return;
+        }
+        String token = authentication.token(revoked);
+        var refused = assertThrows(SocketClient.ServerException.class, () -> {
+            switch (action) {
+                case "CALL_START" -> requester.service.startCall(token, target, "AUDIO");
+                case "CALL_ACCEPT" -> requester.service.acceptCall(token, target);
+                case "CALL_REJECT" -> requester.service.rejectCall(token, target);
+                case "CALL_END" -> requester.service.endCall(token, target);
+                case "CALL_SIGNAL" -> requester.service.signalCall(token, target, "OFFER", "v=0\r\n");
+                default -> throw new AssertionError("Action de test inconnue.");
+            }
+        });
+        // Do not include the server response (or credentials) in assertion diagnostics.
+        assertTrue("Session expired. Please sign in again.".equals(refused.getMessage()),
+                "Le serveur doit refuser explicitement la session, sans erreur réseau.");
+    }
+
+    private static void assertEventChannelsUnchanged(Peer alice, Peer bob, long conversation) throws Exception {
+        // Publishing is synchronous on the server. This subsequent event is a FIFO
+        // barrier on both live channels: any forbidden call event would arrive first.
+        alice.service.sendMessage(alice.token(), conversation, "Témoin après refus d'authentification");
+        bob.service.sendMessage(bob.token(), conversation, "Témoin après refus d'authentification");
+        for (Peer participant : List.of(alice, bob)) {
+            var event = participant.nextEvent();
+            assertEquals("MESSAGE_RECEIVED", event.get("event"));
+            var data = assertInstanceOf(Map.class, event.get("data"));
+            assertEquals(conversation, assertInstanceOf(Number.class, data.get("conversationId")).longValue());
+            var message = assertInstanceOf(Map.class, data.get("message"));
+            assertEquals("Témoin après refus d'authentification", message.get("content"));
+        }
+    }
+
+    private static void assertLegitimateCallStillWorks(Peer alice, Peer bob) throws Exception {
+        var ringing = alice.service.startCall(alice.token(), bob.id(), "VIDEO");
+        assertEquals("RINGING", ringing.get("status"));
+        assertEquals(Map.of("event", "CALL_INCOMING", "data", ringing), bob.nextEvent());
+        long callId = ((Number) ringing.get("callId")).longValue();
+        var accepted = bob.service.acceptCall(bob.token(), callId);
+        assertEquals("ACCEPTED", accepted.get("status"));
+        assertEquals(Map.of("event", "CALL_ACCEPTED", "data", accepted), alice.nextEvent());
+        assertRelayed(alice, bob, callId, "OFFER", "v=0\r\n");
+        assertRelayed(bob, alice, callId, "ANSWER", "v=0\r\n");
+        var ended = bob.service.endCall(bob.token(), callId);
+        assertEquals("ENDED", ended.get("status"));
+        assertEquals(Map.of("event", "CALL_ENDED", "data", ended), alice.nextEvent());
+        assertEquals(Map.of("event", "CALL_ENDED", "data", ended), bob.nextEvent());
+        assertEquals(0, activeCalls(alice.id()));
+    }
+
+    private static long callCount() throws SQLException {
+        try (var db = DB.getConnection(); var query = db.createStatement();
+             var result = query.executeQuery("SELECT count(*) FROM chatflow.calls")) {
+            assertTrue(result.next());
+            return result.getLong(1);
+        }
+    }
+
+    private static List<Object> callSnapshot(long callId) throws SQLException {
+        try (var db = DB.getConnection(); var query = db.prepareStatement(
+                "SELECT * FROM chatflow.calls WHERE id=?")) {
+            query.setLong(1, callId);
+            try (var result = query.executeQuery()) {
+                assertTrue(result.next());
+                List<Object> snapshot = new ArrayList<>();
+                for (int column = 1; column <= result.getMetaData().getColumnCount(); column++)
+                    snapshot.add(result.getObject(column));
+                return snapshot;
+            }
         }
     }
 
