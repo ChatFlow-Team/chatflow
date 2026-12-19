@@ -50,8 +50,11 @@ public final class SocketServer {
         Database.migrate();
         System.out.println("Flyway migrations completed. ChaFlow database is ready.");
         ExecutorService clients = Executors.newCachedThreadPool();
-        try (ServerSocket server = new ServerSocket(PORT)) {
-            System.out.println("ChaFlow socket server listening on port " + PORT);
+        // Bind explicitly to all IPv4 interfaces so LAN clients can connect,
+        // not only processes running on the server computer itself.
+        try (ServerSocket server = new ServerSocket(PORT, 50,
+                java.net.InetAddress.getByName("0.0.0.0"))) {
+            System.out.println("ChaFlow socket server listening on 0.0.0.0:" + PORT);
             while (true) { Socket socket = server.accept(); clients.submit(() -> handle(socket)); }
         } finally { clients.shutdown(); }
     }

@@ -5,6 +5,6 @@ target/
 .DS_Store
 repomix-output.xml
 .env
-
+*.log
 node_modules/
 \n# Uploaded attachments are private runtime data; do not commit them.\nstorage/*\n!storage/.local-storage\n

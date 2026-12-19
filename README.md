@@ -63,7 +63,21 @@ Keep Docker running. In another terminal, from the project root:
 mvn clean javafx:run
 ```
 
-The client defaults to `127.0.0.1:5050`. To use another server host/port:
+The client defaults to `127.0.0.1:5050` for a client and server running on the same computer.
+For another laptop on the LAN, copy `.env.example` to `.env` and set `CHAFLOW_HOST` to the
+server desktop's LAN IPv4 address (not `127.0.0.1` and not a stale Tailscale address). Set
+`CHAFLOW_PORT=5050` as well. The client reads the host and port from JVM properties first,
+then environment variables, then `.env`.
+
+**LAN setup:** on the desktop running Docker, run `hostname -I` and choose its Wi-Fi/Ethernet
+IPv4 address (for example `192.168.1.50`). Start the server with `docker compose up -d --build`,
+then allow TCP port 5050 through the desktop firewall (`sudo ufw allow 5050/tcp` on Ubuntu).
+From each teammate laptop, test `nc -vz 192.168.1.50 5050`. Only after that succeeds, set
+`CHAFLOW_HOST=192.168.1.50` in that laptop's `.env` and run `mvn clean javafx:run`.
+All teammates must connect to this one server and its one PostgreSQL database. Do not expose
+this unencrypted coursework socket directly to the public internet.
+
+You can also override the host/port with JVM properties:
 
 ```bash
 mvn javafx:run -Djavafx.args="-Dchaflow.host=192.168.1.10 -Dchaflow.port=5050"
@@ -293,14 +307,14 @@ mvn -DskipTests package
 java -jar target/chaflow-server.jar
 ```
 
-Le client JavaFX peut ensuite être lancé avec :
+Le client JavaFX peut ensuite être lancé avec `mvn javafx:run`.
 
-```bash
-mvn javafx:run
-```
-
-Le client et le serveur doivent utiliser le même port/adresse configurés (`chaflow.host`,
-`chaflow.port`). En mode Docker, le serveur écoute sur le port `5050`.
+Pour connecter les autres PC du réseau local : récupérez l'IPv4 LAN du PC serveur avec
+`hostname -I`, autorisez `5050/tcp` dans le pare-feu (`sudo ufw allow 5050/tcp`), puis
+vérifiez depuis chaque client avec `nc -vz ADRESSE_IP_SERVEUR 5050`. Dans le `.env` de
+chaque client, définissez `CHAFLOW_HOST=ADRESSE_IP_SERVEUR` et `CHAFLOW_PORT=5050`.
+Ne mettez pas `127.0.0.1` sur les clients distants : cette adresse désigne leur propre PC.
+En mode Docker, le serveur écoute sur `0.0.0.0:5050` et le port TCP `5050` est publié.
 
 ### Limites et exploitation
 - La limite de 12 Mo évite de faire transiter des fichiers illimités dans le protocole socket actuel.

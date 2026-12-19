@@ -32,7 +32,8 @@ services:
       DB_PASSWORD: ${POSTGRES_PASSWORD:-chatflow_dev_password}
       CHAFLOW_STORAGE_ROOT: /app/storage
     ports:
-      - "5050:5050"
+      # Publish the TCP socket on every host interface for LAN clients.
+      - "0.0.0.0:5050:5050/tcp"
     volumes:
       - chaflow-storage:/app/storage
     restart: unless-stopped
