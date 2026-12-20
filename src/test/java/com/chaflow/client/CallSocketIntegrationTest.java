@@ -470,19 +470,25 @@ class CallSocketIntegrationTest {
         }
     }
 
-    @ParameterizedTest(name = "Perte du canal en état {0} → {1}")
-    @CsvSource({"RINGING, MISSED", "ACCEPTED, ENDED"})
-    void lastEventConnectionResetEndsTheCall(String initialStatus, String finalStatus) throws Exception {
-        try (Peer alice = new Peer(); Peer bob = new Peer(false)) {
-            alice.service.openDirect(alice.token(), bob.id());
+    @ParameterizedTest(name = "Perte du dernier canal de {0} en état {1} → {2}")
+    @CsvSource({"destinataire, RINGING, MISSED", "destinataire, ACCEPTED, ENDED",
+            "appelant, ACCEPTED, ENDED"})
+    void lastEventConnectionResetEndsTheCall(String disconnectedRole, String initialStatus,
+                                             String finalStatus) throws Exception {
+        boolean callerDisconnects = "appelant".equals(disconnectedRole);
+        try (Peer alice = new Peer(!callerDisconnects); Peer bob = new Peer(callerDisconnects)) {
+            long conversation = alice.service.openDirect(alice.token(), bob.id());
+            Peer disconnected = callerDisconnects ? alice : bob;
+            Peer remaining = callerDisconnects ? bob : alice;
             Map<String, Object> started;
             long callId;
+            java.sql.Timestamp answeredAt;
             try (var events = new Socket("127.0.0.1", port)) {
                 events.setSoTimeout(5000);
-                // Closing with SO_LINGER=0 aborts this TCP connection with a reset.
+                // Abort the last EVENTS connection with a real TCP reset, not CALL_END or LOGOUT.
                 events.setSoLinger(true, 0);
                 String token = Base64.getUrlEncoder().withoutPadding()
-                        .encodeToString(bob.token().getBytes(StandardCharsets.UTF_8));
+                        .encodeToString(disconnected.token().getBytes(StandardCharsets.UTF_8));
                 events.getOutputStream().write(("EVENTS\t" + token + "\n").getBytes(StandardCharsets.UTF_8));
                 var frames = new BufferedReader(new InputStreamReader(events.getInputStream(), StandardCharsets.UTF_8));
                 assertTrue(SocketFrames.read(frames).startsWith("OK\t"));
@@ -490,27 +496,65 @@ class CallSocketIntegrationTest {
 
                 started = alice.service.startCall(alice.token(), bob.id(), "AUDIO");
                 callId = ((Number) started.get("callId")).longValue();
-                assertTrue(SocketFrames.read(frames).startsWith("EVENT\t"));
+                if (callerDisconnects) assertEquals(Map.of("event", "CALL_INCOMING", "data", started), bob.nextEvent());
+                else assertTrue(SocketFrames.read(frames).startsWith("EVENT\t"));
                 if ("ACCEPTED".equals(initialStatus)) {
                     var accepted = bob.service.acceptCall(bob.token(), callId);
                     assertEquals("ACCEPTED", accepted.get("status"));
-                    assertEquals(Map.of("event", "CALL_ACCEPTED", "data", accepted), alice.nextEvent());
+                    if (callerDisconnects) assertTrue(SocketFrames.read(frames).startsWith("EVENT\t"));
+                    else assertEquals(Map.of("event", "CALL_ACCEPTED", "data", accepted), alice.nextEvent());
                 }
+                answeredAt = assertCallDatabaseState(callId, initialStatus, "ACCEPTED".equals(initialStatus), false);
             }
 
             var expected = new java.util.HashMap<>(started);
             expected.put("status", finalStatus);
-            assertEquals(Map.of("event", "CALL_ENDED", "data", expected), alice.nextEvent());
+            assertEquals(Map.of("event", "CALL_ENDED", "data", expected), remaining.nextEvent());
+            assertEquals(answeredAt, assertCallDatabaseState(callId, finalStatus, "ACCEPTED".equals(initialStatus), true));
+            List<Object> endedSnapshot = callSnapshot(callId);
             assertEquals(0, activeCalls(alice.id()));
             assertThrows(SocketClient.ServerException.class,
-                    () -> alice.service.signalCall(alice.token(), callId, "OFFER", "v=0\r\n"));
+                    () -> remaining.service.signalCall(remaining.token(), callId, "ICE_CANDIDATE", "{\"candidate\":\"\"}"));
             assertThrows(SocketClient.ServerException.class,
-                    () -> alice.service.startCall(alice.token(), bob.id(), "AUDIO"));
+                    () -> remaining.service.startCall(remaining.token(), disconnected.id(), "AUDIO"));
 
-            bob.connectEvents();
+            disconnected.connectEvents();
+            assertTrue(endedSnapshot.equals(callSnapshot(callId)), "Reconnection must not revive the old call.");
+            // FIFO message barriers also detect any extra CALL_ENDED or replayed incoming event.
+            assertEventChannelsUnchanged(alice, bob, conversation);
             var next = alice.service.startCall(alice.token(), bob.id(), "AUDIO");
-            assertNotEquals(callId, ((Number) next.get("callId")).longValue());
+            long nextId = ((Number) next.get("callId")).longValue();
+            assertNotEquals(callId, nextId);
             assertEquals(Map.of("event", "CALL_INCOMING", "data", next), bob.nextEvent());
+            var accepted = bob.service.acceptCall(bob.token(), nextId);
+            assertEquals(Map.of("event", "CALL_ACCEPTED", "data", accepted), alice.nextEvent());
+            assertRelayed(alice, bob, nextId, "OFFER", "v=0\r\n");
+            var ended = bob.service.endCall(bob.token(), nextId);
+            assertEquals(Map.of("event", "CALL_ENDED", "data", ended), alice.nextEvent());
+            assertEquals(Map.of("event", "CALL_ENDED", "data", ended), bob.nextEvent());
+            assertCallDatabaseState(nextId, "ENDED", true, true);
+            assertEquals(0, activeCalls(alice.id()));
+            assertTrue(endedSnapshot.equals(callSnapshot(callId)), "A new call must not mutate the old call.");
+        }
+    }
+
+    private static java.sql.Timestamp assertCallDatabaseState(long callId, String status,
+                                                              boolean answered, boolean ended) throws SQLException {
+        try (var db = DB.getConnection(); var query = db.prepareStatement(
+                "SELECT status, created_at, answered_at, ended_at FROM chatflow.calls WHERE id=?")) {
+            query.setLong(1, callId);
+            try (var row = query.executeQuery()) {
+                assertTrue(row.next());
+                assertEquals(status, row.getString("status"));
+                var createdAt = row.getTimestamp("created_at");
+                var answeredAt = row.getTimestamp("answered_at");
+                var endedAt = row.getTimestamp("ended_at");
+                assertEquals(answered, answeredAt != null);
+                assertEquals(ended, endedAt != null);
+                if (answered) assertFalse(answeredAt.before(createdAt));
+                if (ended) assertFalse(endedAt.before(answered ? answeredAt : createdAt));
+                return answeredAt;
+            }
         }
     }
 
