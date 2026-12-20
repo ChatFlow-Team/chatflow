@@ -47,8 +47,7 @@
             <ul id="requests"></ul>
           </details>
         </div>
-        <p id="status" class="max-h-20 overflow-auto break-words text-xs text-muted" role="status" hidden></p>
-      </aside>
+          </aside>
       <section class="flex min-w-0 flex-1 flex-col bg-canvas" aria-label="Discussion">
         <header class="flex h-[68px] shrink-0 items-center gap-3 border-b border-line bg-white px-5">
           <span id="contact-avatar" class="avatar h-9 w-9" aria-hidden="true" hidden></span>
@@ -73,6 +72,7 @@
       </section>
     </div>
   </main>
+  <p id="status" class="notification" role="status" aria-live="polite" hidden></p>
   <section id="incoming-call" class="incoming-call" hidden role="dialog" aria-modal="true" aria-labelledby="incoming-title" aria-describedby="incoming-description">
     <div class="incoming-card">
       <span id="incoming-avatar" class="incoming-orb" aria-hidden="true">☎</span>

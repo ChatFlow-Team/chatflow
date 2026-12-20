@@ -19,6 +19,7 @@ let selectedId;
 let conversations = [];
 let imageLightbox;
 let imageLightboxImage;
+let statusHideTimer = null;
 
 // Conserver un seul contexte audio
 let audioContext = null;
@@ -185,65 +186,49 @@ function showIdentity(id, name, username) {
 
 function showStatus(message, type = 'info', showRetry = false) {
   const status = byId('status');
+  if (statusHideTimer) window.clearTimeout(statusHideTimer);
 
+  status.classList.remove('notification-leave');
   status.replaceChildren();
   status.hidden = !message;
-
-  status.classList.add('notification');
   status.classList.remove(
-      'notification-success',
-      'notification-error',
-      'notification-info'
+      'notification-success', 'notification-error', 'notification-info'
   );
-
   if (!message) return;
 
   status.classList.add(`notification-${type}`);
-
-  const icon = element(
-      'span',
-      'notification-icon',
-      type === 'success' ? '✓' :
-          type === 'error' ? '✕' : 'ℹ'
-  );
-
-  const text = element(
-      'span',
-      'notification-text',
-      message
-  );
-
+  const icon = element('span', 'notification-icon',
+      type === 'success' ? '✓' : type === 'error' ? '✕' : 'ℹ');
+  const text = element('span', 'notification-text', message);
   status.append(icon, text);
 
-  // Bouton Réessayer
   if (showRetry && failedAttachment) {
-    const retry = element(
-        'button',
-        'notification-retry',
-        'Réessayer'
-    );
-
+    const retry = element('button', 'notification-retry', 'Réessayer');
     retry.type = 'button';
     retry.addEventListener('click', retryAttachment);
-
     status.append(retry);
   }
 
-  // Bouton fermer
-  const close = element(
-      'button',
-      'notification-close',
-      '×'
-  );
-
+  const close = element('button', 'notification-close', '×');
   close.type = 'button';
   close.setAttribute('aria-label', 'Fermer la notification');
-
-  close.addEventListener('click', () => {
-    status.hidden = true;
-  });
-
+  close.addEventListener('click', dismissStatus);
   status.append(close);
+
+  statusHideTimer = window.setTimeout(dismissStatus, 4200);
+}
+
+function dismissStatus() {
+  const status = byId('status');
+  if (!status || status.hidden) return;
+  if (statusHideTimer) window.clearTimeout(statusHideTimer);
+  status.classList.add('notification-leave');
+  const finish = () => {
+    status.hidden = true;
+    status.classList.remove('notification-leave');
+  };
+  status.addEventListener('animationend', finish, { once: true });
+  window.setTimeout(finish, 320);
 }
 
 function dateKey(date) {
@@ -865,12 +850,9 @@ function liveConnectionFailed(message) {
 
 function liveConnectionRestored() {
   const banner = byId('live-status');
-  banner.textContent = 'Connexion temps réel rétablie.';
+  banner.hidden = true;
+  banner.textContent = '';
   banner.dataset.state = 'connected';
-  banner.hidden = false;
-  window.setTimeout(() => {
-    if (banner.dataset.state === 'connected') banner.hidden = true;
-  }, 3500);
 }
 
 // --------------------------------------------------
