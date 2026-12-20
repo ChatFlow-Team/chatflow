@@ -1,0 +1,23 @@
+.permission-dialog { -fx-background-color:white; -fx-background-radius:22; -fx-padding:24; -fx-font-family:"Inter"; }
+.permission-dialog > .content { -fx-padding:0; }
+.permission-dialog .label { -fx-text-fill:#535c73; -fx-font-size:14; }
+.permission-dialog .permission-title { -fx-text-fill:#191B32; -fx-font-size:20; -fx-font-weight:bold; }
+.permission-dialog .permission-icon-badge { -fx-background-color:#eee9ff; -fx-background-radius:32; -fx-min-width:64; -fx-pref-width:64; -fx-max-width:64; -fx-min-height:64; -fx-pref-height:64; -fx-max-height:64; }
+.permission-dialog .permission-icon-path { -fx-fill:transparent; -fx-stroke:#6042CE; -fx-stroke-width:1.8; -fx-stroke-line-cap:round; -fx-stroke-line-join:round; }
+.permission-dialog > .button-bar > .container { -fx-padding:24 0 0 0; -fx-spacing:12; -fx-alignment:center; }
+.permission-dialog .button { -fx-background-color:#eee9ff; -fx-text-fill:#6042CE; -fx-background-radius:12; -fx-border-color:transparent; -fx-border-radius:12; -fx-border-width:2; -fx-padding:10 12; -fx-font-size:14; -fx-font-weight:bold; -fx-cursor:hand; }
+.permission-dialog .permission-allow { -fx-background-color:#6042CE; -fx-text-fill:white; }
+.permission-dialog .button:hover { -fx-opacity:.85; }
+.permission-dialog .button:focused { -fx-border-color:#6042CE; }
+.permission-dialog .permission-allow:focused { -fx-border-color:#191B32; }
+.call-window { -fx-background-color:#191B32; -fx-padding:24; }
+.call-window .label { -fx-text-fill:white; -fx-font-size:15; }
+.call-window .call-name { -fx-font-size:25; -fx-font-weight:bold; }
+.call-window .call-avatar { -fx-background-color:#6042CE; -fx-background-radius:60; -fx-padding:26; -fx-font-size:32; -fx-font-weight:bold; }
+.call-window .call-status { -fx-text-fill:#dad5f5; -fx-wrap-text:true; }
+.call-window .call-error { -fx-text-fill:#ffacb7; }
+.call-window .hangup { -fx-background-color:#d3324b; -fx-text-fill:white; -fx-background-radius:24; -fx-padding:14 24; -fx-font-size:15; -fx-font-weight:bold; -fx-cursor:hand; }
+.call-window .hangup:hover { -fx-background-color:#b2223a; }
+.call-window .hangup:focused { -fx-border-color:white; -fx-border-radius:24; -fx-border-width:2; }
+.call-window .hangup:disabled { -fx-opacity:.5; }
+.call-footer { -fx-alignment:center; -fx-padding:20 0 0 0; }
