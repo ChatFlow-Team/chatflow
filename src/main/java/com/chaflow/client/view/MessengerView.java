@@ -9,6 +9,8 @@ import com.chaflow.client.service.MediaPermissionService;
 import com.chaflow.shared.AttachmentFiles;
 import com.fasterxml.jackson.core.json.JsonWriteFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import javafx.animation.KeyFrame;
+import javafx.animation.Timeline;
 import javafx.application.Platform;
 import javafx.scene.Scene;
 import javafx.scene.control.Alert;
@@ -20,6 +22,7 @@ import javafx.scene.layout.HBox;
 import javafx.scene.web.WebView;
 import javafx.stage.FileChooser;
 import javafx.stage.Stage;
+import javafx.util.Duration;
 
 import java.io.IOException;
 import java.nio.file.AccessDeniedException;
@@ -56,6 +59,7 @@ public final class MessengerView {
     private long searchVersion;
     private boolean ready;
     private boolean closed;
+    private int pendingConversationRefreshes;
     private long activeCallId = -1;
     private boolean pendingIncomingVideo;
     private CallMediaSession mediaSession;
@@ -63,6 +67,9 @@ public final class MessengerView {
     private Label callStateLabel;
     private Button hangupButton;
     private final java.util.List<String> pendingCallSignals = new java.util.ArrayList<>();
+    private final Timeline presenceRefresh = new Timeline(new KeyFrame(Duration.seconds(3), event -> {
+        if (selectedId >= 0 && pendingConversationRefreshes == 0) refreshConversations();
+    }));
 
     public MessengerView(
             SocketClient.AuthResult account,
@@ -95,6 +102,8 @@ public final class MessengerView {
         );
 
         refresh();
+        presenceRefresh.setCycleCount(Timeline.INDEFINITE);
+        presenceRefresh.play();
 
         events = chat.listenEvents(
                 account.token(),
@@ -148,19 +157,24 @@ public final class MessengerView {
     }
 
     private void refreshConversations() {
+        pendingConversationRefreshes++;
         run(() -> {
-            List<Map<String, Object>> rows =
-                    messenger.conversations(account.token());
+            try {
+                List<Map<String, Object>> rows = messenger.conversations(account.token());
+                String json = JSON.writeValueAsString(rows);
+                onUi(() -> {
+                    if (!conversations.equals(rows)) {
+                        conversations = rows;
+                        page.call("updateConversations", json);
+                    }
 
-            String json = JSON.writeValueAsString(rows);
-            onUi(() -> {
-                conversations = rows;
-                page.call("updateConversations", json);
-
-                if (selectedId < 0 && !rows.isEmpty()) {
-                    select(rows.getFirst());
-                }
-            });
+                    if (selectedId < 0 && !rows.isEmpty()) {
+                        select(rows.getFirst());
+                    }
+                });
+            } finally {
+                onUi(() -> pendingConversationRefreshes--);
+            }
         });
     }
 
@@ -787,6 +801,7 @@ public final class MessengerView {
     /** Stops delivering UI updates and returns the socket cleanup for a background thread. */
     public Runnable detach() {
         closed = true;
+        presenceRefresh.stop();
         page.detach();
         CallMediaSession closingMedia = mediaSession;
         mediaSession = null;

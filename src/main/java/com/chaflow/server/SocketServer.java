@@ -167,7 +167,16 @@ public final class SocketServer {
 
                     case "OPEN_DIRECT" -> { require(f,3); yield Map.of("conversationId",CHAT.openDirectConversation(me,Long.parseLong(dec(f[2])))); }
 
-                    case "CONVERSATIONS" -> CHAT.conversations(me);
+                    case "CONVERSATIONS" -> {
+                        var conversations = CHAT.conversations(me);
+                        for (var conversation : conversations) {
+                            if (conversation.get("otherId") instanceof Number other) {
+                                conversation.put("status", CONNECTIONS.isConnected(other.longValue())
+                                        ? "EN_LIGNE" : "HORS_LIGNE");
+                            }
+                        }
+                        yield conversations;
+                    }
 
                     case "MESSAGES" -> { require(f,3); yield CHAT.messages(me,Long.parseLong(dec(f[2])),200); }
 
