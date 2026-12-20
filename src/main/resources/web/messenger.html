@@ -73,14 +73,15 @@
       </section>
     </div>
   </main>
-  <section id="incoming-call" class="incoming-call" hidden role="dialog" aria-modal="true" aria-labelledby="incoming-title">
+  <section id="incoming-call" class="incoming-call" hidden role="dialog" aria-modal="true" aria-labelledby="incoming-title" aria-describedby="incoming-description">
     <div class="incoming-card">
-      <span class="incoming-orb">☎</span>
+      <span id="incoming-avatar" class="incoming-orb" aria-hidden="true">☎</span>
+      <div id="incoming-kind" class="incoming-kind">Appel entrant</div>
       <h2 id="incoming-title">Appel entrant</h2>
       <p id="incoming-description">Quelqu’un vous appelle.</p>
       <div class="incoming-actions">
-        <button id="accept-call" class="accept-call" type="button">Accepter</button>
-        <button id="reject-call" class="reject-call" type="button">Refuser</button>
+        <button id="accept-call" class="accept-call" type="button"><span aria-hidden="true">☎</span> Accepter</button>
+        <button id="reject-call" class="reject-call" type="button"><span aria-hidden="true">✕</span> Refuser</button>
       </div>
     </div>
   </section>

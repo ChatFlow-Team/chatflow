@@ -17,6 +17,10 @@ import javafx.scene.control.ButtonType;
 import javafx.scene.control.Label;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
+import javafx.scene.layout.VBox;
+import javafx.scene.layout.StackPane;
+import javafx.geometry.Pos;
+import javafx.geometry.Insets;
 import javafx.scene.web.WebView;
 import javafx.stage.FileChooser;
 import javafx.stage.Stage;
@@ -58,6 +62,11 @@ public final class MessengerView {
     private boolean closed;
     private long activeCallId = -1;
     private boolean pendingIncomingVideo;
+    private long incomingCallId = -1;
+    private boolean callActionPending;
+    private boolean mediaStarting;
+    private long callRevision;
+    private String callPeerName = "Votre interlocuteur";
     private CallMediaSession mediaSession;
     private Stage callStage;
     private Label callStateLabel;
@@ -122,8 +131,13 @@ public final class MessengerView {
             case "CALL_ACCEPTED" -> {
                 if (event.get("data") instanceof Map<?, ?> data) onUi(() -> callAccepted(data));
             }
-            case "CALL_REJECTED" -> onUi(() -> finishCall("Appel refusé."));
-            case "CALL_ENDED" -> onUi(() -> finishCall("L’appel est terminé."));
+            case "CALL_REJECTED", "CALL_ENDED" -> {
+                if (event.get("data") instanceof Map<?, ?> data) onUi(() -> {
+                    long id = number(data, "callId");
+                    if (id == activeCallId || id == incomingCallId) finishCall(
+                            "CALL_REJECTED".equals(text(event, "event")) ? "Appel refusé." : "L’appel est terminé.");
+                });
+            }
             case "CALL_SIGNAL" -> {
                 if (event.get("data") instanceof Map<?, ?> data) onUi(() -> receiveCallSignal(data));
             }
@@ -502,52 +516,77 @@ public final class MessengerView {
         }
 
         public void startCall(String type) {
+            if (closed || callActionPending || activeCallId > 0 || incomingCallId > 0) return;
+            callActionPending = true;
+            long revision = callRevision;
+            Map<String, Object> conversation = conversations.stream()
+                    .filter(row -> number(row, "id") == selectedId).findFirst().orElse(null);
             boolean video = "VIDEO".equalsIgnoreCase(type);
             if (!MediaPermissionService.request(page.root().getScene() == null ? null
                     : page.root().getScene().getWindow(), video)) {
+                callActionPending = false;
                 status(video ? "Autorisation de la caméra et du microphone refusée. Appel annulé."
                         : "Autorisation du microphone refusée. Appel annulé.");
                 return;
             }
-            Map<String, Object> conversation = conversations.stream()
-                    .filter(row -> number(row, "id") == selectedId).findFirst().orElse(null);
+            if (closed || revision != callRevision) return;
             if (conversation == null || number(conversation, "otherId") <= 0) {
+                callActionPending = false;
                 status("Ouvrez une conversation privée avant de lancer un appel.");
                 return;
             }
             long recipient = number(conversation, "otherId");
-            run(() -> {
+            callPeerName = text(conversation, "displayName");
+            callRequest(() -> {
                 Map<String, Object> result = chat.startCall(account.token(), recipient, type);
                 long callId = number(result, "callId");
                 onUi(() -> {
+                    if (revision != callRevision) return;
+                    callActionPending = false;
                     activeCallId = callId;
-                    openCallWindow("VIDEO".equals(type), "Appel en cours…");
+                    openCallWindow(video, "Appel sortant · En attente de réponse…");
                     status("Appel lancé. En attente de réponse…");
                 });
             });
         }
 
         public void acceptCall(String callId) {
+            if (closed || callActionPending || !Long.toString(incomingCallId).equals(callId)) return;
+            long id = incomingCallId;
+            callActionPending = true;
             boolean video = pendingIncomingVideo;
-            if (!MediaPermissionService.request(page.root().getScene() == null ? null
-                    : page.root().getScene().getWindow(), video)) {
-                run(() -> chat.rejectCall(account.token(), Long.parseLong(callId)));
-                status(video ? "Autorisations caméra/microphone refusées. Appel rejeté."
-                        : "Autorisation du microphone refusée. Appel rejeté.");
+            boolean allowed = MediaPermissionService.request(page.root().getScene().getWindow(), video);
+            // A terminal socket event can arrive during the modal dialog's nested event loop.
+            if (closed || incomingCallId != id) return;
+            if (!allowed) {
+                callRequest(() -> {
+                    chat.rejectCall(account.token(), id);
+                    onUi(() -> { if (incomingCallId == id) finishCall("Autorisation refusée. Appel rejeté."); });
+                });
                 return;
             }
-            run(() -> {
-                Map<String, Object> result = chat.acceptCall(account.token(), Long.parseLong(callId));
+            callRequest(() -> {
+                Map<String, Object> result = chat.acceptCall(account.token(), id);
                 onUi(() -> {
+                    if (incomingCallId != id) return;
+                    callActionPending = false;
+                    incomingCallId = -1;
+                    page.call("closeIncomingCall");
                     activeCallId = number(result, "callId");
-                    openCallWindow("VIDEO".equals(text(result, "type")), "Connexion à l’appel…");
-                    startMedia(activeCallId, "VIDEO".equals(text(result, "type")), true);
+                    openCallWindow(video, "Connexion à l’appel…");
+                    startMedia(activeCallId, video, true);
                 });
             });
         }
 
         public void rejectCall(String callId) {
-            run(() -> chat.rejectCall(account.token(), Long.parseLong(callId)));
+            if (closed || callActionPending || !Long.toString(incomingCallId).equals(callId)) return;
+            long id = incomingCallId;
+            callActionPending = true;
+            callRequest(() -> {
+                chat.rejectCall(account.token(), id);
+                onUi(() -> { if (incomingCallId == id) finishCall("Appel refusé."); });
+            });
         }
 
         public void endCall() {
@@ -566,23 +605,29 @@ public final class MessengerView {
     private void incomingCall(Map<?, ?> data) {
         long callId = number(data, "callId");
         String type = text(data, "type");
+        if (incomingCallId == callId || activeCallId > 0 || callActionPending) return;
+        incomingCallId = callId;
+        callPeerName = conversations.stream().filter(row -> number(row, "otherId") == number(data, "callerId"))
+                .map(row -> text(row, "displayName")).filter(name -> !name.isBlank())
+                .findFirst().orElse("Votre interlocuteur");
         pendingIncomingVideo = "VIDEO".equals(type);
         String label = pendingIncomingVideo ? "appel vidéo" : "appel audio";
-        page.call("incomingCall", Long.toString(callId), label);
+        page.call("incomingCall", Long.toString(callId), label, callPeerName);
     }
 
     private void callAccepted(Map<?, ?> data) {
         long callId = number(data, "callId");
-        if (activeCallId != callId) {
-            activeCallId = callId;
-            boolean video = "VIDEO".equals(text(data, "type"));
-            openCallWindow(video, "Connexion à l’appel…");
-        }
+        // Only the outgoing call owns this event; incoming acceptance uses its request result.
+        if (activeCallId != callId) return;
+        if (callStateLabel != null) callStateLabel.setText("Connexion à l’appel…");
         // The server permits SDP/ICE relay only after the call is ACCEPTED.
         if (mediaSession == null) startMedia(callId, "VIDEO".equals(text(data, "type")), false);
     }
 
     private void startMedia(long callId, boolean video, boolean polite) {
+        if (mediaSession != null || mediaStarting || activeCallId != callId) return;
+        mediaStarting = true;
+        long revision = callRevision;
         // Device initialization may block while the OS opens the microphone/camera.
         // Keep it off the JavaFX Application Thread.
         io.submit(() -> {
@@ -592,27 +637,42 @@ public final class MessengerView {
                         payload -> run(() -> chat.signalCall(account.token(), callId,
                                 CallMediaSession.signalType(payload), payload)),
                         state -> onUi(() -> {
-                            if (callStateLabel != null) callStateLabel.setText(state);
-                            page.call("callState", state);
+                            if (activeCallId != callId || revision != callRevision) return;
+                            String label = mediaState(state);
+                            if (callStateLabel != null) {
+                                callStateLabel.setText(label);
+                                callStateLabel.getStyleClass().remove("call-error");
+                                if (state.toUpperCase(Locale.ROOT).contains("FAIL")) callStateLabel.getStyleClass().add("call-error");
+                            }
+                            page.call("callState", label);
                         }));
             } catch (Exception error) {
-                onUi(() -> finishCall("Accès au microphone/caméra impossible. Vérifiez les autorisations et la disponibilité des appareils : " + errorMessage(error)));
+                onUi(() -> {
+                    if (activeCallId != callId || revision != callRevision) return;
+                    run(() -> chat.endCall(account.token(), callId));
+                    finishCall("Erreur d’accès au microphone/caméra : " + errorMessage(error));
+                });
                 return;
             }
             Platform.runLater(() -> {
-                if (closed || activeCallId != callId) {
+                if (closed || activeCallId != callId || revision != callRevision) {
                     io.submit(() -> { try { created.close(); } catch (Exception ignored) { } });
                     return;
                 }
+                mediaStarting = false;
                 mediaSession = created;
                 for (String pendingSignal : java.util.List.copyOf(pendingCallSignals)) created.receive(pendingSignal);
                 pendingCallSignals.clear();
                 if (callStage != null && video) {
                     BorderPane pane = (BorderPane) callStage.getScene().getRoot();
-                    pane.setCenter(created.remoteVideo());
-                    HBox footer = new HBox(12, created.localPreview(), callStateLabel, hangupButton);
-                    footer.setStyle("-fx-alignment: center; -fx-padding: 12;");
-                    pane.setBottom(footer);
+                    StackPane preview = new StackPane(created.localPreview());
+                    preview.setMinSize(160, 100);
+                    preview.setPrefSize(160, 100);
+                    preview.setMaxSize(160, 100);
+                    StackPane videoArea = new StackPane(created.remoteVideo(), preview);
+                    StackPane.setAlignment(preview, Pos.BOTTOM_RIGHT);
+                    StackPane.setMargin(preview, new Insets(12));
+                    pane.setCenter(videoArea);
                 }
             });
         });
@@ -626,31 +686,69 @@ public final class MessengerView {
     }
 
     private void openCallWindow(boolean video, String initialStatus) {
-        if (callStage != null) callStage.close();
+        if (callStage != null) {
+            callStateLabel.setText(initialStatus);
+            callStage.toFront();
+            return;
+        }
         callStateLabel = new Label(initialStatus);
-        hangupButton = new Button("Raccrocher");
+        callStateLabel.getStyleClass().add("call-status");
+        hangupButton = new Button("☎  Raccrocher");
+        hangupButton.getStyleClass().add("hangup");
         hangupButton.setOnAction(event -> {
+            hangupButton.setDisable(true);
             if (!closed) new Actions().endCall();
         });
         BorderPane pane = new BorderPane();
-        pane.setStyle("-fx-background-color: #191b32; -fx-padding: 18;");
-        if (video) pane.setCenter(new Label("Initialisation de la vidéo…"));
-        else pane.setCenter(new Label("Appel audio ChatFlow"));
-        HBox footer = new HBox(12, callStateLabel, hangupButton);
-        footer.setStyle("-fx-alignment: center; -fx-padding: 12;");
+        pane.getStyleClass().add("call-window");
+        String name = callPeerName.isBlank() ? "Votre interlocuteur" : callPeerName;
+        Label peerName = new Label(name);
+        peerName.setWrapText(true);
+        peerName.getStyleClass().add("call-name");
+        Label avatar = new Label(initials(name));
+        avatar.getStyleClass().add("call-avatar");
+        VBox identity = new VBox(18, avatar, peerName, new Label(video ? "Appel vidéo" : "Appel audio"));
+        identity.setAlignment(Pos.CENTER);
+        pane.setCenter(identity);
+        VBox footer = new VBox(16, callStateLabel, hangupButton);
+        footer.getStyleClass().add("call-footer");
         pane.setBottom(footer);
         callStage = new Stage();
-        callStage.setTitle("ChatFlow · Appel");
-        callStage.setScene(new Scene(pane, video ? 820 : 420, video ? 560 : 220));
+        if (page.root().getScene() != null) callStage.initOwner(page.root().getScene().getWindow());
+        callStage.setTitle("ChatFlow · " + (video ? "Appel vidéo" : "Appel audio"));
+        Scene scene = new Scene(pane, video ? 820 : 440, video ? 560 : 400);
+        scene.getStylesheets().add(getClass().getResource("/com/chaflow/client/calls.css").toExternalForm());
+        callStage.setScene(scene);
+        callStage.setMinWidth(360);
+        callStage.setMinHeight(340);
         callStage.setOnCloseRequest(event -> {
             event.consume();
             if (activeCallId > 0 && !closed) new Actions().endCall();
             else finishCall("Appel fermé.");
         });
+        javafx.stage.Window owner = callStage.getOwner();
+        if (owner != null) {
+            javafx.geometry.Rectangle2D bounds = javafx.stage.Screen.getScreensForRectangle(
+                    owner.getX(), owner.getY(), owner.getWidth(), owner.getHeight()).stream()
+                    .findFirst().orElse(javafx.stage.Screen.getPrimary()).getVisualBounds();
+            double width = Math.min(video ? 820 : 440, bounds.getWidth());
+            double height = Math.min(video ? 590 : 430, bounds.getHeight());
+            callStage.setWidth(width);
+            callStage.setHeight(height);
+            callStage.setX(Math.max(bounds.getMinX(), Math.min(owner.getX() + (owner.getWidth() - width) / 2,
+                    bounds.getMaxX() - width)));
+            callStage.setY(Math.max(bounds.getMinY(), Math.min(owner.getY() + (owner.getHeight() - height) / 2,
+                    bounds.getMaxY() - height)));
+        }
         callStage.show();
     }
 
     private void finishCall(String message) {
+        callRevision++;
+        mediaStarting = false;
+        callActionPending = false;
+        incomingCallId = -1;
+        page.call("closeIncomingCall");
         activeCallId = -1;
         pendingCallSignals.clear();
         CallMediaSession closingMedia = mediaSession;
@@ -664,6 +762,40 @@ public final class MessengerView {
         callStateLabel = null;
         hangupButton = null;
         if (!closed) status(message);
+    }
+
+    private static String initials(String name) {
+        return java.util.Arrays.stream(name.trim().split("\\s+"))
+                .limit(2).filter(word -> !word.isEmpty())
+                .map(word -> word.substring(0, word.offsetByCodePoints(0, 1)))
+                .collect(java.util.stream.Collectors.joining()).toUpperCase(Locale.ROOT);
+    }
+
+    private static String mediaState(String state) {
+        return switch (state.toUpperCase(Locale.ROOT)) {
+            case "NEW", "CONNECTING" -> "Connexion à l’appel…";
+            case "CONNECTED" -> "Appel connecté";
+            case "DISCONNECTED" -> "Connexion interrompue · Reconnexion…";
+            case "FAILED" -> "Erreur de connexion · Vous pouvez raccrocher et réessayer";
+            case "CLOSED" -> "Appel terminé";
+            default -> "État de connexion : " + state;
+        };
+    }
+
+    private void callRequest(Request request) {
+        long revision = callRevision;
+        run(() -> {
+            try {
+                request.execute();
+            } catch (Exception error) {
+                onUi(() -> {
+                    if (revision != callRevision) return;
+                    callActionPending = false;
+                    page.call("incomingCallFailed");
+                    status(errorMessage(error));
+                });
+            }
+        });
     }
 
     private void chooseDownload(

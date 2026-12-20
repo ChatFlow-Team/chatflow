@@ -784,12 +784,16 @@ window.chatflowReady = function () {
   byId('video-call').addEventListener('click', () => window.chatflow.startCall('VIDEO'));
   byId('accept-call').addEventListener('click', () => {
     const callId = byId('incoming-call').dataset.callId;
-    byId('incoming-call').hidden = true;
+    if (!callId || byId('accept-call').disabled) return;
+    byId('accept-call').disabled = true;
+    byId('reject-call').disabled = true;
     if (callId) window.chatflow.acceptCall(callId);
   });
   byId('reject-call').addEventListener('click', () => {
     const callId = byId('incoming-call').dataset.callId;
-    byId('incoming-call').hidden = true;
+    if (!callId || byId('accept-call').disabled) return;
+    byId('accept-call').disabled = true;
+    byId('reject-call').disabled = true;
     if (callId) window.chatflow.rejectCall(callId);
   });
   byId('logout').addEventListener('click', () => {
@@ -799,11 +803,17 @@ window.chatflowReady = function () {
   window.chatflow.ready();
 };
 
-window.incomingCall = function (callId, label) {
+window.incomingCall = function (callId, label, name) {
   const panel = byId('incoming-call');
   panel.dataset.callId = String(callId);
+  byId('incoming-title').textContent = name || 'Appel entrant';
+  byId('incoming-avatar').textContent = name ? initials(name) : '☎';
+  byId('incoming-kind').textContent = 'Appel entrant · ' + label;
   byId('incoming-description').textContent = 'Vous recevez un ' + label + '.';
+  byId('accept-call').disabled = false;
+  byId('reject-call').disabled = false;
   panel.hidden = false;
+  byId('accept-call').focus();
   showStatus('Appel entrant : ' + label + '.', 'info');
 };
 
@@ -896,3 +906,29 @@ function attachmentDownloadFinished(blobId, message) {
   });
   showStatus(message);
 }
+
+window.closeIncomingCall = function () {
+  const panel = byId('incoming-call');
+  const wasOpen = !panel.hidden;
+  panel.hidden = true;
+  delete panel.dataset.callId;
+  if (wasOpen) byId('message').focus();
+};
+window.incomingCallFailed = function () {
+  byId('accept-call').disabled = false;
+  byId('reject-call').disabled = false;
+};
+
+// Keep keyboard navigation inside the incoming call dialog while it is visible.
+document.addEventListener('keydown', event => {
+  if (byId('incoming-call').hidden) return;
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    if (!byId('reject-call').disabled) byId('reject-call').click();
+  } else if (event.key === 'Tab') {
+    event.preventDefault();
+    const target = document.activeElement === byId('accept-call')
+        ? byId('reject-call') : byId('accept-call');
+    if (!target.disabled) target.focus();
+  }
+});
