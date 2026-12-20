@@ -186,7 +186,8 @@ function showIdentity(id, name, username) {
 
 function showStatus(message, type = 'info', showRetry = false) {
   const status = byId('status');
-  if (statusHideTimer) window.clearTimeout(statusHideTimer);
+  window.clearTimeout(statusHideTimer);
+  statusHideTimer = null;
 
   status.classList.remove('notification-leave');
   status.replaceChildren();
@@ -202,7 +203,8 @@ function showStatus(message, type = 'info', showRetry = false) {
   const text = element('span', 'notification-text', message);
   status.append(icon, text);
 
-  if (showRetry && failedAttachment) {
+  const canRetry = showRetry && failedAttachment !== null;
+  if (canRetry) {
     const retry = element('button', 'notification-retry', 'Réessayer');
     retry.type = 'button';
     retry.addEventListener('click', retryAttachment);
@@ -215,20 +217,19 @@ function showStatus(message, type = 'info', showRetry = false) {
   close.addEventListener('click', dismissStatus);
   status.append(close);
 
-  statusHideTimer = window.setTimeout(dismissStatus, 4200);
+  if (!canRetry) statusHideTimer = window.setTimeout(dismissStatus, 4200);
 }
 
 function dismissStatus() {
   const status = byId('status');
-  if (!status || status.hidden) return;
-  if (statusHideTimer) window.clearTimeout(statusHideTimer);
+  if (status.hidden || status.classList.contains('notification-leave')) return;
+  window.clearTimeout(statusHideTimer);
   status.classList.add('notification-leave');
-  const finish = () => {
+  statusHideTimer = window.setTimeout(() => {
+    statusHideTimer = null;
     status.hidden = true;
     status.classList.remove('notification-leave');
-  };
-  status.addEventListener('animationend', finish, { once: true });
-  window.setTimeout(finish, 320);
+  }, 320);
 }
 
 function dateKey(date) {
@@ -759,8 +760,7 @@ window.chatflowReady = function () {
     // Conserver le fichier pour permettre une nouvelle tentative
     failedAttachment = {
       file: file,
-      conversationId: String(selectedId),
-      base64: null
+      conversationId: String(selectedId)
     };
 
     startAttachmentUpload(failedAttachment);
@@ -858,6 +858,35 @@ function liveConnectionRestored() {
 // --------------------------------------------------
 // RESULTAT DE L'ENVOI D'UNE PIECE JOINTE
 // --------------------------------------------------
+
+function isAllowedFile(file) {
+  const dot = file.name.lastIndexOf('.');
+  return dot > 0 && ALLOWED_EXTENSIONS.includes(file.name.slice(dot + 1).toLowerCase());
+}
+
+function retryAttachment() {
+  if (failedAttachment && !attachmentBusy) startAttachmentUpload(failedAttachment);
+}
+
+function startAttachmentUpload({file, conversationId}) {
+  attachmentBusy = true;
+  attach.disabled = true;
+  showStatus('Lecture du fichier…');
+  const reader = new FileReader();
+  const readFailed = () => attachmentFinished(
+      'Impossible de lire ce fichier. Vérifiez son existence et vos droits d’accès.');
+  reader.onerror = readFailed;
+  reader.onabort = () => attachmentFinished('Lecture du fichier annulée.');
+  reader.onload = () => {
+    const base64 = String(reader.result).split(',', 2)[1] || '';
+    window.chatflow.upload(conversationId, file.name, file.type || 'application/octet-stream', base64);
+  };
+  try {
+    reader.readAsDataURL(file);
+  } catch (error) {
+    readFailed();
+  }
+}
 
 function attachmentFinished(message, successful = false) {
   attachmentBusy = false;
