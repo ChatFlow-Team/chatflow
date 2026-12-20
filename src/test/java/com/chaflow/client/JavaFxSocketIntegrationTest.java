@@ -16,6 +16,8 @@ import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyEvent;
 import javafx.scene.web.WebView;
 import javafx.stage.Stage;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
@@ -236,9 +238,52 @@ class JavaFxSocketIntegrationTest {
         try { socket.close(); } catch (IOException ignored) { }
     }
 
+    @BeforeAll
+    static void startJavaFx() {
+        Platform.startup(() -> Platform.setImplicitExit(false));
+    }
+
+    @AfterAll
+    static void stopJavaFx() {
+        Platform.exit();
+    }
+
+    @Test
+    void openConversationUpdatesCallButtonsWhenPeerLogsOutAndBackIn() throws Exception {
+        String digits = Long.toString(System.currentTimeMillis()).substring(5);
+        String phoneBob = "+21272" + digits;
+        try (Client alice = new Client(PORT); Client bob = new Client(PORT)) {
+            alice.register("+21271" + digits, "presence_a_" + digits, "Alice Presence");
+            bob.register(phoneBob, "presence_b_" + digits, "Bob Presence");
+            alice.value("search", "presence_b_" + digits);
+            alice.script("document.querySelector('#search-form button').click()");
+            await("Bob trouvé", () -> alice.is("document.getElementById('search-results').textContent.includes('Bob Presence')"));
+            alice.script("document.querySelector('#search-results button').click()");
+            await("appels disponibles dans la conversation ouverte", () -> alice.is(
+                    "document.getElementById('contact-name').textContent === 'Bob Presence' && "
+                    + "!document.getElementById('audio-call').disabled && !document.getElementById('video-call').disabled"));
+            alice.value("message", "Brouillon conservé");
+
+            bob.click("logout");
+            bob.page("login");
+            await("Bob hors ligne et boutons désactivés sans quitter la conversation", () -> alice.is(
+                    "document.getElementById('contact-name').textContent === 'Bob Presence' && "
+                    + "document.getElementById('contact-detail').textContent === 'Hors ligne' && "
+                    + "document.getElementById('audio-call').disabled && document.getElementById('video-call').disabled"));
+
+            bob.login(phoneBob, PASSWORD);
+            await("accueil de Bob après reconnexion", () -> bob.is("!document.getElementById('welcome').hidden"));
+            bob.click("open-messenger");
+            bob.page("messenger");
+            await("boutons réactivés et brouillon conservé", () -> alice.is(
+                    "document.getElementById('contact-name').textContent === 'Bob Presence' && "
+                    + "!document.getElementById('audio-call').disabled && !document.getElementById('video-call').disabled && "
+                    + "document.getElementById('message').value === 'Brouillon conservé'"));
+        }
+    }
+
     @Test
     void twoJavaFxClientsUseRealServerAndReleaseResourcesThroughFailures() throws Exception {
-        Platform.startup(() -> Platform.setImplicitExit(false));
         String suffix = Long.toString(System.currentTimeMillis());
         String digits = suffix.substring(suffix.length() - 8);
         String phoneA = "+21271" + digits;
@@ -388,8 +433,6 @@ class JavaFxSocketIntegrationTest {
             await("échec LOGOUT expliqué après fermeture locale", () -> b.is("document.getElementById('error').textContent.includes('confirmée')"));
             b.capture("scrum53-erreur-deconnexion");
             direct.logout(unconfirmedToken);
-        } finally {
-            Platform.exit();
         }
         await("aucun thread réseau client restant", () -> Thread.getAllStackTraces().keySet().stream()
                 .noneMatch(thread -> thread.isAlive() && (thread.getName().equals("chatflow-network")
