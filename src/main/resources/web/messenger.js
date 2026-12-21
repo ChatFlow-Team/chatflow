@@ -19,7 +19,6 @@ let selectedId;
 let conversations = [];
 let imageLightbox;
 let imageLightboxImage;
-let statusHideTimer = null;
 
 // Conserver un seul contexte audio
 let audioContext = null;
@@ -186,50 +185,65 @@ function showIdentity(id, name, username) {
 
 function showStatus(message, type = 'info', showRetry = false) {
   const status = byId('status');
-  window.clearTimeout(statusHideTimer);
-  statusHideTimer = null;
 
-  status.classList.remove('notification-leave');
   status.replaceChildren();
   status.hidden = !message;
+
+  status.classList.add('notification');
   status.classList.remove(
-      'notification-success', 'notification-error', 'notification-info'
+      'notification-success',
+      'notification-error',
+      'notification-info'
   );
+
   if (!message) return;
 
   status.classList.add(`notification-${type}`);
-  const icon = element('span', 'notification-icon',
-      type === 'success' ? '✓' : type === 'error' ? '✕' : 'ℹ');
-  const text = element('span', 'notification-text', message);
+
+  const icon = element(
+      'span',
+      'notification-icon',
+      type === 'success' ? '✓' :
+          type === 'error' ? '✕' : 'ℹ'
+  );
+
+  const text = element(
+      'span',
+      'notification-text',
+      message
+  );
+
   status.append(icon, text);
 
-  const canRetry = showRetry && failedAttachment !== null;
-  if (canRetry) {
-    const retry = element('button', 'notification-retry', 'Réessayer');
+  // Bouton Réessayer
+  if (showRetry && failedAttachment) {
+    const retry = element(
+        'button',
+        'notification-retry',
+        'Réessayer'
+    );
+
     retry.type = 'button';
     retry.addEventListener('click', retryAttachment);
+
     status.append(retry);
   }
 
-  const close = element('button', 'notification-close', '×');
+  // Bouton fermer
+  const close = element(
+      'button',
+      'notification-close',
+      '×'
+  );
+
   close.type = 'button';
   close.setAttribute('aria-label', 'Fermer la notification');
-  close.addEventListener('click', dismissStatus);
-  status.append(close);
 
-  if (!canRetry) statusHideTimer = window.setTimeout(dismissStatus, 4200);
-}
-
-function dismissStatus() {
-  const status = byId('status');
-  if (status.hidden || status.classList.contains('notification-leave')) return;
-  window.clearTimeout(statusHideTimer);
-  status.classList.add('notification-leave');
-  statusHideTimer = window.setTimeout(() => {
-    statusHideTimer = null;
+  close.addEventListener('click', () => {
     status.hidden = true;
-    status.classList.remove('notification-leave');
-  }, 320);
+  });
+
+  status.append(close);
 }
 
 function dateKey(date) {
@@ -760,7 +774,8 @@ window.chatflowReady = function () {
     // Conserver le fichier pour permettre une nouvelle tentative
     failedAttachment = {
       file: file,
-      conversationId: String(selectedId)
+      conversationId: String(selectedId),
+      base64: null
     };
 
     startAttachmentUpload(failedAttachment);
@@ -850,43 +865,17 @@ function liveConnectionFailed(message) {
 
 function liveConnectionRestored() {
   const banner = byId('live-status');
-  banner.hidden = true;
-  banner.textContent = '';
+  banner.textContent = 'Connexion temps réel rétablie.';
   banner.dataset.state = 'connected';
+  banner.hidden = false;
+  window.setTimeout(() => {
+    if (banner.dataset.state === 'connected') banner.hidden = true;
+  }, 3500);
 }
 
 // --------------------------------------------------
 // RESULTAT DE L'ENVOI D'UNE PIECE JOINTE
 // --------------------------------------------------
-
-function isAllowedFile(file) {
-  const dot = file.name.lastIndexOf('.');
-  return dot > 0 && ALLOWED_EXTENSIONS.includes(file.name.slice(dot + 1).toLowerCase());
-}
-
-function retryAttachment() {
-  if (failedAttachment && !attachmentBusy) startAttachmentUpload(failedAttachment);
-}
-
-function startAttachmentUpload({file, conversationId}) {
-  attachmentBusy = true;
-  attach.disabled = true;
-  showStatus('Lecture du fichier…');
-  const reader = new FileReader();
-  const readFailed = () => attachmentFinished(
-      'Impossible de lire ce fichier. Vérifiez son existence et vos droits d’accès.');
-  reader.onerror = readFailed;
-  reader.onabort = () => attachmentFinished('Lecture du fichier annulée.');
-  reader.onload = () => {
-    const base64 = String(reader.result).split(',', 2)[1] || '';
-    window.chatflow.upload(conversationId, file.name, file.type || 'application/octet-stream', base64);
-  };
-  try {
-    reader.readAsDataURL(file);
-  } catch (error) {
-    readFailed();
-  }
-}
 
 function attachmentFinished(message, successful = false) {
   attachmentBusy = false;
