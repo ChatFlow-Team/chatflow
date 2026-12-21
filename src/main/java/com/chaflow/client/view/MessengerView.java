@@ -5,6 +5,8 @@ import com.chaflow.client.SocketClient;
 import com.chaflow.client.controller.ChatController;
 import com.chaflow.client.controller.MessengerController;
 import com.chaflow.client.service.CallMediaSession;
+import com.chaflow.client.service.CallSignalBuffer;
+import com.chaflow.client.service.CallSignalSender;
 import com.chaflow.client.service.MediaPermissionService;
 import com.chaflow.shared.AttachmentFiles;
 import com.fasterxml.jackson.core.json.JsonWriteFeature;
@@ -62,9 +64,9 @@ public final class MessengerView {
     private long selectionVersion;
     private long searchVersion;
     private boolean ready;
-    private boolean closed;
+    private volatile boolean closed;
     private int pendingConversationRefreshes;
-    private long activeCallId = -1;
+    private volatile long activeCallId = -1;
     private boolean pendingIncomingVideo;
     private long incomingCallId = -1;
     private boolean callActionPending;
@@ -75,7 +77,9 @@ public final class MessengerView {
     private Stage callStage;
     private Label callStateLabel;
     private Button hangupButton;
-    private final java.util.List<String> pendingCallSignals = new java.util.ArrayList<>();
+    private final CallSignalBuffer pendingCallSignals = new CallSignalBuffer();
+    private final CallSignalSender callSignalSender;
+    private static final System.Logger CALL_LOG = System.getLogger("com.chaflow.calls");
     private final Timeline presenceRefresh = new Timeline(new KeyFrame(Duration.seconds(3), event -> {
         if (selectedId >= 0 && pendingConversationRefreshes == 0) refreshConversations();
     }));
@@ -92,6 +96,11 @@ public final class MessengerView {
         this.chat = chat;
         this.io = io;
         this.signedOut = signedOut;
+        callSignalSender = new CallSignalSender(id -> !closed && activeCallId == id,
+                (id, type, payload) -> chat.signalCall(account.token(), id, type, payload),
+                (id, error) -> onUi(() -> {
+                    if (activeCallId == id) status("Signalisation d’appel : " + errorMessage(error));
+                }));
         page = new LocalWebView("messenger.html", new Actions());
     }
 
@@ -551,6 +560,7 @@ public final class MessengerView {
             }
             long recipient = number(conversation, "otherId");
             callPeerName = text(conversation, "displayName");
+            pendingCallSignals.beginOutgoing();
             callRequest(() -> {
                 Map<String, Object> result = chat.startCall(account.token(), recipient, type);
                 long callId = number(result, "callId");
@@ -558,8 +568,12 @@ public final class MessengerView {
                     if (revision != callRevision) return;
                     callActionPending = false;
                     activeCallId = callId;
+                    boolean acceptedEarly = pendingCallSignals.activate(callId);
                     openCallWindow(video, "Appel sortant · En attente de réponse…");
-                    status("Appel lancé. En attente de réponse…");
+                    if (acceptedEarly) {
+                        callStateLabel.setText("Connexion à l’appel…");
+                        startMedia(callId, video, false);
+                    } else status("Appel lancé. En attente de réponse…");
                 });
             });
         }
@@ -587,6 +601,7 @@ public final class MessengerView {
                     incomingCallId = -1;
                     page.call("closeIncomingCall");
                     activeCallId = number(result, "callId");
+                    pendingCallSignals.activate(activeCallId);
                     openCallWindow(video, "Connexion à l’appel…");
                     startMedia(activeCallId, video, true);
                 });
@@ -621,6 +636,7 @@ public final class MessengerView {
         String type = text(data, "type");
         if (incomingCallId == callId || activeCallId > 0 || callActionPending) return;
         incomingCallId = callId;
+        pendingCallSignals.expectIncoming(callId);
         callPeerName = conversations.stream().filter(row -> number(row, "otherId") == number(data, "callerId"))
                 .map(row -> text(row, "displayName")).filter(name -> !name.isBlank())
                 .findFirst().orElse("Votre interlocuteur");
@@ -632,7 +648,11 @@ public final class MessengerView {
     private void callAccepted(Map<?, ?> data) {
         long callId = number(data, "callId");
         // Only the outgoing call owns this event; incoming acceptance uses its request result.
-        if (activeCallId != callId) return;
+        if (activeCallId != callId) {
+            pendingCallSignals.acceptedBeforeStart(callId);
+            CALL_LOG.log(System.Logger.Level.DEBUG, "call={0} acceptance before start response", callId);
+            return;
+        }
         if (callStateLabel != null) callStateLabel.setText("Connexion à l’appel…");
         // The server permits SDP/ICE relay only after the call is ACCEPTED.
         if (mediaSession == null) startMedia(callId, "VIDEO".equals(text(data, "type")), false);
@@ -648,8 +668,7 @@ public final class MessengerView {
             CallMediaSession created;
             try {
                 created = new CallMediaSession(video, polite,
-                        payload -> run(() -> chat.signalCall(account.token(), callId,
-                                CallMediaSession.signalType(payload), payload)),
+                        payload -> callSignalSender.send(callId, payload),
                         state -> onUi(() -> {
                             if (activeCallId != callId || revision != callRevision) return;
                             String label = mediaState(state);
@@ -675,8 +694,8 @@ public final class MessengerView {
                 }
                 mediaStarting = false;
                 mediaSession = created;
-                for (String pendingSignal : java.util.List.copyOf(pendingCallSignals)) created.receive(pendingSignal);
-                pendingCallSignals.clear();
+                CALL_LOG.log(System.Logger.Level.INFO, "call={0} media={1} ready", callId, created.diagnosticId());
+                for (String pendingSignal : pendingCallSignals.drain(callId)) created.receive(pendingSignal);
                 if (callStage != null && video) {
                     BorderPane pane = (BorderPane) callStage.getScene().getRoot();
                     StackPane preview = new StackPane(created.localPreview());
@@ -693,10 +712,14 @@ public final class MessengerView {
     }
 
     private void receiveCallSignal(Map<?, ?> data) {
-        if (number(data, "callId") != activeCallId) return;
+        long id = number(data, "callId");
         String payload = text(data, "payload");
-        if (mediaSession == null) pendingCallSignals.add(payload);
-        else mediaSession.receive(payload);
+        if (id == activeCallId && mediaSession != null) mediaSession.receive(payload);
+        else {
+            boolean buffered = pendingCallSignals.offer(id, payload);
+            CALL_LOG.log(System.Logger.Level.INFO, "call={0} signal {1} before media ready; buffered={2}",
+                    id, text(data, "signalType"), buffered);
+        }
     }
 
     private void openCallWindow(boolean video, String initialStatus) {
@@ -805,6 +828,7 @@ public final class MessengerView {
                 onUi(() -> {
                     if (revision != callRevision) return;
                     callActionPending = false;
+                    if (incomingCallId <= 0 && activeCallId <= 0) pendingCallSignals.clear();
                     page.call("incomingCallFailed");
                     status(errorMessage(error));
                 });
@@ -933,6 +957,8 @@ public final class MessengerView {
     /** Stops delivering UI updates and returns the socket cleanup for a background thread. */
     public Runnable detach() {
         closed = true;
+        pendingCallSignals.clear();
+        callSignalSender.close();
         presenceRefresh.stop();
         page.detach();
         CallMediaSession closingMedia = mediaSession;
