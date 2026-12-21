@@ -275,6 +275,9 @@ public final class SocketClient implements AutoCloseable {
             request.append('\t').append(ENC.encodeToString((value == null ? "" : value)
                     .getBytes(StandardCharsets.UTF_8)));
         }
+        boolean callRequest = command.startsWith("CALL_");
+        long started = System.nanoTime();
+        String phase = "connect";
         Socket socket = new Socket();
         requests.add(socket);
         try (socket) {
@@ -294,6 +297,7 @@ public final class SocketClient implements AutoCloseable {
                 writer.write(request.toString());
                 writer.newLine();
                 writer.flush();
+                phase = "response";
                 String response = SocketFrames.read(reader);
                 if (response == null) throw new IOException("Server closed the connection.");
                 String[] parts = response.split("\\t", -1);
@@ -303,6 +307,10 @@ public final class SocketClient implements AutoCloseable {
                 if (!"OK".equals(parts[0])) throw new IOException("Unexpected server response.");
                 return payload;
             }
+        } catch (SocketTimeoutException error) {
+            if (callRequest) System.getLogger("com.chaflow.calls.transport").log(System.Logger.Level.WARNING,
+                    "{0} timeout phase={1}; elapsedMs={2}", command, phase, (System.nanoTime() - started) / 1_000_000);
+            throw error;
         } catch (IllegalArgumentException error) {
             throw new IOException("Unexpected server response.", error);
         } finally {

@@ -1,6 +1,7 @@
 package com.chaflow.client;
 
 import com.chaflow.client.service.SocketService;
+import com.chaflow.client.service.CallSignalBuffer;
 import com.chaflow.shared.SocketFrames;
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -512,6 +513,100 @@ class CallSocketIntegrationTest {
             assertNotEquals(callId, ((Number) next.get("callId")).longValue());
             assertEquals(Map.of("event", "CALL_INCOMING", "data", next), bob.nextEvent());
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"AUDIO", "VIDEO"})
+    void offerCanOvertakeTheAcceptResponseWithoutBeingLost(String type) throws Exception {
+        try (Peer alice = new Peer(); Peer bob = new Peer();
+             var relay = new ServerSocket(0); var executor = Executors.newSingleThreadExecutor();
+             var delayed = new SocketService(new SocketClient("127.0.0.1", relay.getLocalPort()))) {
+            relay.setSoTimeout(5000);
+            alice.service.openDirect(alice.token(), bob.id());
+            var ringing = alice.service.startCall(alice.token(), bob.id(), type);
+            assertEquals(Map.of("event", "CALL_INCOMING", "data", ringing), bob.nextEvent());
+            long callId = ((Number) ringing.get("callId")).longValue();
+            var pending = new CallSignalBuffer();
+            pending.expectIncoming(callId);
+            var release = new CountDownLatch(1);
+            var proxy = executor.submit(() -> relayOneResponseAfter(relay, release));
+            var response = CompletableFuture.supplyAsync(() -> {
+                try { return delayed.acceptCall(bob.token(), callId); }
+                catch (IOException error) { throw new CompletionException(error); }
+            });
+            try {
+                assertEquals("CALL_ACCEPTED", alice.nextEvent().get("event"));
+                String offer = "{\"type\":\"offer\",\"sdp\":\"v=0\\r\\n\"}";
+                alice.service.signalCall(alice.token(), callId, "OFFER", offer);
+                var event = bob.nextEvent();
+                assertEquals("CALL_SIGNAL", event.get("event"));
+                var data = assertInstanceOf(Map.class, event.get("data"));
+                assertFalse(response.isDone(), "CALL_ACCEPT response is deliberately held; activeCallId is not set yet.");
+                assertTrue(pending.offer(((Number) data.get("callId")).longValue(), (String) data.get("payload")));
+                release.countDown();
+                assertEquals("ACCEPTED", response.get(5, TimeUnit.SECONDS).get("status"));
+                pending.activate(callId);
+                assertEquals(List.of(offer), pending.drain(callId));
+                proxy.get(5, TimeUnit.SECONDS);
+            } finally { release.countDown(); }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"AUDIO", "VIDEO"})
+    void acceptanceAndOfferCanOvertakeTheStartResponseWithoutBeingLost(String type) throws Exception {
+        try (Peer alice = new Peer(); Peer bob = new Peer();
+             var relay = new ServerSocket(0); var executor = Executors.newSingleThreadExecutor();
+             var delayed = new SocketService(new SocketClient("127.0.0.1", relay.getLocalPort()))) {
+            relay.setSoTimeout(5000);
+            alice.service.openDirect(alice.token(), bob.id());
+            var pending = new CallSignalBuffer();
+            pending.beginOutgoing();
+            var release = new CountDownLatch(1);
+            var proxy = executor.submit(() -> relayOneResponseAfter(relay, release));
+            var response = CompletableFuture.supplyAsync(() -> {
+                try { return delayed.startCall(alice.token(), bob.id(), type); }
+                catch (IOException error) { throw new CompletionException(error); }
+            });
+            try {
+                var incoming = bob.nextEvent();
+                assertEquals("CALL_INCOMING", incoming.get("event"));
+                long callId = ((Number) ((Map<?, ?>) incoming.get("data")).get("callId")).longValue();
+                bob.service.acceptCall(bob.token(), callId);
+                var accepted = alice.nextEvent();
+                assertEquals("CALL_ACCEPTED", accepted.get("event"));
+                pending.acceptedBeforeStart(callId);
+                String offer = "{\"type\":\"offer\",\"sdp\":\"v=0\\r\\n\"}";
+                bob.service.signalCall(bob.token(), callId, "OFFER", offer);
+                var event = alice.nextEvent();
+                assertEquals("CALL_SIGNAL", event.get("event"));
+                var data = assertInstanceOf(Map.class, event.get("data"));
+                assertFalse(response.isDone(), "CALL_START response is held while events already arrive.");
+                assertTrue(pending.offer(((Number) data.get("callId")).longValue(), (String) data.get("payload")));
+                release.countDown();
+                long returnedId = ((Number) response.get(5, TimeUnit.SECONDS).get("callId")).longValue();
+                assertEquals(callId, returnedId);
+                assertTrue(pending.activate(returnedId), "Caller must start media even if CALL_ACCEPTED arrived early.");
+                assertEquals(List.of(offer), pending.drain(callId));
+                proxy.get(5, TimeUnit.SECONDS);
+            } finally { release.countDown(); }
+        }
+    }
+
+    /** Delay only the response channel; the real server's event channels remain live. */
+    private static Void relayOneResponseAfter(ServerSocket relay, CountDownLatch release) throws Exception {
+        try (var client = relay.accept(); var upstream = new Socket("127.0.0.1", port)) {
+            client.setSoTimeout(5000);
+            upstream.setSoTimeout(5000);
+            var request = new BufferedReader(new InputStreamReader(client.getInputStream(), StandardCharsets.UTF_8));
+            var response = new BufferedReader(new InputStreamReader(upstream.getInputStream(), StandardCharsets.UTF_8));
+            upstream.getOutputStream().write((SocketFrames.read(request) + "\n").getBytes(StandardCharsets.UTF_8));
+            String frame = SocketFrames.read(response);
+            assertNotNull(frame);
+            assertTrue(release.await(5, TimeUnit.SECONDS));
+            client.getOutputStream().write((frame + "\n").getBytes(StandardCharsets.UTF_8));
+        }
+        return null;
     }
 
     @Test void lostCallEndResponseIsATransportErrorAndPeerStillSeesTheEnd() throws Exception {
