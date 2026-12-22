@@ -58,14 +58,16 @@
           </div>
           <div class="call-actions">
             <button id="audio-call" type="button" title="Appel audio" aria-label="Appel audio" disabled>☎</button>
-            <button id="video-call" type="button" title="Appel vidéo" aria-label="Appel vidéo" disabled>▣</button>
+            <button id="video-call" type="button" title="Appel vidéo privé" aria-label="Appel vidéo privé" disabled>▣</button>
+            <button id="group-audio-call" type="button" title="Appel audio de groupe" aria-label="Appel audio de groupe" hidden disabled>👥☎</button>
+            <button id="group-video-call" type="button" title="Appel vidéo de groupe" aria-label="Appel vidéo de groupe" hidden disabled>👥▣</button>
           </div>
         </header>
         <div id="history" class="min-h-0 flex-1 overflow-y-auto px-5 py-5" aria-label="Historique des messages" tabindex="0">
           <div id="messages" class="flex flex-col gap-3"></div>
         </div>
         <form id="composer" class="flex h-[65px] shrink-0 items-center gap-2 border-t border-line bg-white px-3">
-          <input id="attachment" type="file" hidden accept="*/*">
+          <input id="attachment" type="file" hidden accept=".png,.jpg,.jpeg,.gif,.webp,.pdf,.doc,.docx,.txt">
           <button id="attach" class="h-[38px] w-[42px] shrink-0 rounded-lg border border-line text-lg" type="button" title="Joindre une image ou un fichier" aria-label="Joindre un fichier" disabled>＋</button>
           <input id="message" class="h-[38px] min-w-0 flex-1 rounded-lg border border-line bg-canvas px-3 text-[13px] placeholder:text-muted" aria-label="Écrire un message" placeholder="Écrire un message…" maxlength="4000" disabled>
           <button id="send" class="primary h-[38px] w-[103px] shrink-0 text-[13px]" type="submit" disabled>Envoyer&nbsp; ↗</button>

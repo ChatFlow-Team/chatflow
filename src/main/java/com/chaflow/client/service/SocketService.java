@@ -49,6 +49,33 @@ public final class SocketService implements AutoCloseable {
         return transport.signalCall(token, callId, signalType, payload);
     }
 
+    // Group-call transport delegates. Keep the same signatures exposed by ChatService.
+    public Map<String, Object> startGroupCall(String token, long conversationId, String type)
+            throws IOException {
+        return transport.startGroupCall(token, conversationId, type);
+    }
+
+    public Map<String, Object> joinGroupCall(String token, long callId) throws IOException {
+        return transport.joinGroupCall(token, callId);
+    }
+
+    public Map<String, Object> declineGroupCall(String token, long callId) throws IOException {
+        return transport.declineGroupCall(token, callId);
+    }
+
+    public Map<String, Object> leaveGroupCall(String token, long callId) throws IOException {
+        return transport.leaveGroupCall(token, callId);
+    }
+
+    public Map<String, Object> endGroupCall(String token, long callId) throws IOException {
+        return transport.endGroupCall(token, callId);
+    }
+
+    public Map<String, Object> signalGroupCall(String token, long callId, long targetUserId,
+                                               String signalType, String payload) throws IOException {
+        return transport.signalGroupCall(token, callId, targetUserId, signalType, payload);
+    }
+
     @Override public void close(){transport.close();}
     public SocketClient.EventConnection listenEvents(String token, Consumer<Map<String,Object>> onEvent, Consumer<Exception> onError){return transport.listenEvents(token,onEvent,onError);}
 }

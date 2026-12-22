@@ -76,6 +76,14 @@ public final class MessengerView {
     private CallMediaSession mediaSession;
     private Stage callStage;
     private Label callStateLabel;
+    private volatile long activeGroupCallId = -1;
+    private long activeGroupCallConversationId = -1;
+    private long activeGroupCallCreatorId = -1;
+    private String activeGroupCallType = "AUDIO";
+    private Stage groupCallStage;
+    private Label groupCallStateLabel;
+    private Label groupCallParticipantsLabel;
+    private int groupCallParticipantCount = 0;
     private Button hangupButton;
     private final CallSignalBuffer pendingCallSignals = new CallSignalBuffer();
     private final CallSignalSender callSignalSender;
@@ -158,6 +166,29 @@ public final class MessengerView {
             }
             case "CALL_SIGNAL" -> {
                 if (event.get("data") instanceof Map<?, ?> data) onUi(() -> receiveCallSignal(data));
+            }
+            case "GROUP_CALL_INVITED" -> {
+                if (event.get("data") instanceof Map<?, ?> data) onUi(() -> incomingGroupCall(data));
+            }
+            case "GROUP_CALL_PARTICIPANT_JOINED" -> {
+                if (event.get("data") instanceof Map<?, ?> data) onUi(() -> {
+                    groupCallParticipantCount = Math.min(10, groupCallParticipantCount + 1);
+                    updateGroupCallParticipants();
+                    updateGroupCallState("Un participant a rejoint l’appel.");
+                });
+            }
+            case "GROUP_CALL_PARTICIPANT_LEFT" -> {
+                if (event.get("data") instanceof Map<?, ?> data) onUi(() -> {
+                    groupCallParticipantCount = Math.max(0, groupCallParticipantCount - 1);
+                    updateGroupCallParticipants();
+                    updateGroupCallState("Un participant a quitté l’appel.");
+                });
+            }
+            case "GROUP_CALL_ENDED" -> {
+                if (event.get("data") instanceof Map<?, ?> data) onUi(() -> finishGroupCall("L’appel de groupe est terminé."));
+            }
+            case "GROUP_CALL_SIGNAL" -> {
+                if (event.get("data") instanceof Map<?, ?> data) onUi(() -> updateGroupCallState("Signal WebRTC reçu."));
             }
             default -> {
             }
@@ -625,10 +656,139 @@ public final class MessengerView {
             finishCall("Appel terminé.");
         }
 
+        public void startGroupCall(String type) {
+            if (closed || callActionPending || activeCallId > 0 || incomingCallId > 0
+                    || activeGroupCallId > 0 || selectedId <= 0) return;
+            Map<String,Object> conversation = conversations.stream()
+                    .filter(row -> number(row, "id") == selectedId).findFirst().orElse(null);
+            if (conversation == null || !"GROUPE".equalsIgnoreCase(text(conversation, "nature"))) {
+                status("Sélectionnez une conversation de groupe."); return;
+            }
+            // Group media capture is intentionally not requested until the shared multi-peer
+            // WebRTC engine is implemented; requesting device access here would be misleading.
+            callActionPending = true;
+            long conversationId = selectedId;
+            run(() -> {
+                try {
+                    Map<String,Object> result = chat.startGroupCall(account.token(), conversationId, type);
+                    onUi(() -> {
+                        callActionPending = false;
+                        activeGroupCallId = number(result, "callId");
+                        activeGroupCallConversationId = conversationId;
+                        activeGroupCallCreatorId = number(result, "createdBy");
+                        activeGroupCallType = type;
+                        groupCallParticipantCount = Math.max(1, (int) number(result, "participantCount"));
+                        openGroupCallWindow("Appel de groupe créé. En attente des participants…");
+                    });
+                } catch (Exception error) {
+                    onUi(() -> { callActionPending = false; status("Impossible de démarrer l’appel de groupe : " + errorMessage(error)); });
+                }
+            });
+        }
+
+        public void acceptGroupCall(String callId) {
+            if (closed || callActionPending || activeCallId > 0) return;
+            long id; try { id = Long.parseLong(callId); } catch (Exception e) { return; }
+            // Do not request camera/microphone until group WebRTC media is actually wired.
+            callActionPending = true;
+            run(() -> {
+                try {
+                    Map<String,Object> result = chat.joinGroupCall(account.token(), id);
+                    onUi(() -> {
+                        callActionPending = false; activeGroupCallId = id;
+                        activeGroupCallConversationId = number(result, "conversationId");
+                        activeGroupCallCreatorId = number(result, "createdBy");
+                        activeGroupCallType = text(result, "type");
+                        groupCallParticipantCount = Math.max(1, (int) number(result, "participantCount"));
+                        openGroupCallWindow("Vous avez rejoint la salle de groupe.");
+                    });
+                } catch (Exception error) { onUi(() -> { callActionPending = false; status("Impossible de rejoindre : " + errorMessage(error)); }); }
+            });
+        }
+
+        public void declineGroupCall(String callId) {
+            try { long id = Long.parseLong(callId); run(() -> { try { chat.declineGroupCall(account.token(), id); }
+                catch (Exception error) { onUi(() -> status(errorMessage(error))); } }); } catch (Exception ignored) { }
+        }
+
+        public void leaveGroupCall() {
+            long id = activeGroupCallId; if (id <= 0) return;
+            run(() -> { try { chat.leaveGroupCall(account.token(), id); } catch (Exception error) { onUi(() -> status(errorMessage(error))); } });
+            finishGroupCall("Vous avez quitté l’appel de groupe.");
+        }
+
+        public void endGroupCall() {
+            long id = activeGroupCallId; if (id <= 0) return;
+            run(() -> { try { chat.endGroupCall(account.token(), id); } catch (Exception error) { onUi(() -> status(errorMessage(error))); } });
+            finishGroupCall("Appel de groupe terminé pour tous.");
+        }
+
         public void logout() {
             if (closed) return;
             signedOut.run();
         }
+    }
+
+    private void incomingGroupCall(Map<?, ?> data) {
+        long id = number(data, "callId");
+        if (activeGroupCallId > 0 || activeCallId > 0 || callActionPending) return;
+        activeGroupCallId = id;
+        activeGroupCallConversationId = number(data, "conversationId");
+        activeGroupCallCreatorId = number(data, "createdBy");
+        activeGroupCallType = text(data, "type");
+        Alert invitation = new Alert(Alert.AlertType.CONFIRMATION);
+        invitation.setTitle("Invitation à un appel de groupe");
+        invitation.setHeaderText("Appel " + ("VIDEO".equalsIgnoreCase(activeGroupCallType) ? "vidéo" : "audio") + " de groupe");
+        invitation.setContentText("Une conversation de groupe vous invite à rejoindre un appel (maximum 10 participants).\n\nNote : la salle et la signalisation sont disponibles ; le média WebRTC multipoint reste à intégrer.");
+        ButtonType join = new ButtonType("Rejoindre");
+        ButtonType decline = new ButtonType("Refuser");
+        invitation.getButtonTypes().setAll(join, decline);
+        if (page.root().getScene() != null) invitation.initOwner(page.root().getScene().getWindow());
+        if (invitation.showAndWait().orElse(decline) == join) new Actions().acceptGroupCall(Long.toString(id));
+        else { new Actions().declineGroupCall(Long.toString(id)); activeGroupCallId = -1; }
+    }
+
+    private void openGroupCallWindow(String message) {
+        if (groupCallStage != null) { updateGroupCallState(message); groupCallStage.toFront(); return; }
+        groupCallStateLabel = new Label(message);
+        groupCallStateLabel.setWrapText(true);
+        Label title = new Label("Appel " + ("VIDEO".equalsIgnoreCase(activeGroupCallType) ? "vidéo" : "audio") + " de groupe");
+        title.setStyle("-fx-font-size: 20px; -fx-font-weight: bold;");
+        groupCallParticipantsLabel = new Label("Participants connectés : " + groupCallParticipantCount + "/10");
+        Label conversation = new Label("Conversation de groupe " + activeGroupCallConversationId + " · maximum 10 participants");
+        Label mediaNotice = new Label("La gestion des invitations et des participants est active. Le transport audio/vidéo WebRTC multipoint et les commandes caméra/micro restent à intégrer.");
+        mediaNotice.setWrapText(true);
+        Button leave = new Button("Quitter l’appel");
+        leave.setOnAction(e -> new Actions().leaveGroupCall());
+        Button end = new Button("Terminer pour tous");
+        end.setOnAction(e -> new Actions().endGroupCall());
+        end.setDisable(activeGroupCallCreatorId != account.userId());
+        HBox controls = new HBox(12, leave, end); controls.setAlignment(Pos.CENTER);
+        VBox content = new VBox(18, title, conversation, groupCallParticipantsLabel, groupCallStateLabel, mediaNotice, controls);
+        content.setAlignment(Pos.CENTER); content.setPadding(new Insets(28));
+        groupCallStage = new Stage();
+        if (page.root().getScene() != null) groupCallStage.initOwner(page.root().getScene().getWindow());
+        groupCallStage.setTitle("ChatFlow · Appel de groupe");
+        groupCallStage.setScene(new Scene(content, 520, 320));
+        groupCallStage.setOnCloseRequest(e -> { e.consume(); new Actions().leaveGroupCall(); });
+        groupCallStage.show();
+    }
+
+    private void updateGroupCallState(String message) {
+        if (groupCallStateLabel != null) groupCallStateLabel.setText(message);
+    }
+
+    private void updateGroupCallParticipants() {
+        if (groupCallParticipantsLabel != null)
+            groupCallParticipantsLabel.setText("Participants connectés : " + groupCallParticipantCount + "/10");
+    }
+
+    private void finishGroupCall(String message) {
+        activeGroupCallId = -1; activeGroupCallConversationId = -1; activeGroupCallCreatorId = -1;
+        groupCallParticipantCount = 0; groupCallParticipantsLabel = null;
+        if (groupCallStage != null) { groupCallStage.setOnCloseRequest(null); groupCallStage.close(); groupCallStage = null; }
+        groupCallStateLabel = null;
+        if (!closed) status(message);
     }
 
     private void incomingCall(Map<?, ?> data) {
@@ -791,6 +951,7 @@ public final class MessengerView {
         CallMediaSession closingMedia = mediaSession;
         mediaSession = null;
         if (closingMedia != null) io.submit(() -> { try { closingMedia.close(); } catch (Exception ignored) { } });
+        if (groupCallStage != null) finishGroupCall("Session fermée.");
         if (callStage != null) {
             callStage.setOnCloseRequest(null);
             callStage.close();
