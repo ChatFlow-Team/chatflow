@@ -15,6 +15,7 @@
 .call-window .call-name { -fx-font-size:25; -fx-font-weight:bold; }
 .call-window .call-avatar { -fx-background-color:#6042CE; -fx-background-radius:60; -fx-padding:26; -fx-font-size:32; -fx-font-weight:bold; }
 .call-window .call-status { -fx-text-fill:#dad5f5; -fx-wrap-text:true; }
+.call-window .call-duration { -fx-font-size:22; -fx-font-weight:bold; }
 .call-window .call-error { -fx-text-fill:#ffacb7; }
 .call-window .hangup { -fx-background-color:#d3324b; -fx-text-fill:white; -fx-background-radius:24; -fx-padding:14 24; -fx-font-size:15; -fx-font-weight:bold; -fx-cursor:hand; }
 .call-window .hangup:hover { -fx-background-color:#b2223a; }
