@@ -110,6 +110,32 @@ public final class SocketClient implements AutoCloseable {
         return object("CALL_SIGNAL", token, Long.toString(callId), signalType, payload);
     }
 
+    public Map<String, Object> startGroupCall(String token, long conversationId, String type) throws IOException {
+        return object("GROUP_CALL_START", token, Long.toString(conversationId), type);
+    }
+
+    public Map<String, Object> joinGroupCall(String token, long callId) throws IOException {
+        return object("GROUP_CALL_JOIN", token, Long.toString(callId));
+    }
+
+    public Map<String, Object> declineGroupCall(String token, long callId) throws IOException {
+        return object("GROUP_CALL_DECLINE", token, Long.toString(callId));
+    }
+
+    public Map<String, Object> leaveGroupCall(String token, long callId) throws IOException {
+        return object("GROUP_CALL_LEAVE", token, Long.toString(callId));
+    }
+
+    public Map<String, Object> endGroupCall(String token, long callId) throws IOException {
+        return object("GROUP_CALL_END", token, Long.toString(callId));
+    }
+
+    public Map<String, Object> signalGroupCall(String token, long callId, long targetUserId,
+                                                String signalType, String payload) throws IOException {
+        return object("GROUP_CALL_SIGNAL", token, Long.toString(callId), signalType,
+                Long.toString(targetUserId), payload);
+    }
+
     public Map<String, Object> uploadAttachment(String token, long conversation, String filename,
                                                String contentType, String base64Data) throws IOException {
         return object("UPLOAD_ATTACHMENT", token, Long.toString(conversation), filename, contentType, base64Data);

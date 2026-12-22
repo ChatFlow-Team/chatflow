@@ -246,6 +246,58 @@ function showStatus(message, type = 'info', showRetry = false) {
   status.append(close);
 }
 
+// --------------------------------------------------
+// TRANSFERT DES PIECES JOINTES (les fonctions manquaient dans cette version)
+// --------------------------------------------------
+
+function isAllowedFile(file) {
+  const extension = String(file.name || '').split('.').pop().toLowerCase();
+  return ALLOWED_EXTENSIONS.includes(extension);
+}
+
+function startAttachmentUpload(item) {
+  if (!item || !item.file || attachmentBusy) return;
+  attachmentBusy = true;
+  attach.disabled = true;
+  showStatus('Préparation de « ' + item.file.name + ' »…', 'info');
+
+  const reader = new FileReader();
+  reader.onerror = () => {
+    attachmentBusy = false;
+    attach.disabled = !selectedId;
+    showStatus('Impossible de lire ce fichier. Réessayez.', 'error', true);
+  };
+  reader.onload = () => {
+    const result = String(reader.result || '');
+    const separator = result.indexOf(',');
+    if (separator < 0) {
+      attachmentBusy = false;
+      attach.disabled = !selectedId;
+      showStatus('Format de fichier illisible.', 'error', true);
+      return;
+    }
+    item.base64 = result.slice(separator + 1);
+    if (!item.base64 || item.base64.length > 16777216) {
+      attachmentBusy = false;
+      attach.disabled = !selectedId;
+      showStatus('Fichier trop volumineux (maximum 12 Mo).', 'error', true);
+      return;
+    }
+    window.chatflow.upload(
+        item.conversationId,
+        item.file.name,
+        item.file.type || 'application/octet-stream',
+        item.base64
+    );
+  };
+  reader.readAsDataURL(item.file);
+}
+
+function retryAttachment() {
+  if (!failedAttachment || attachmentBusy) return;
+  startAttachmentUpload(failedAttachment);
+}
+
 function dateKey(date) {
   return date.toLocaleDateString('fr-FR');
 }
@@ -414,8 +466,16 @@ function showContact(name, username, status) {
       status === 'EN_LIGNE' ? '●  En ligne' :
           status === 'HORS_LIGNE' ? 'Hors ligne' :
               username ? '@' + username : '';
-  byId('audio-call').disabled = status !== 'EN_LIGNE';
-  byId('video-call').disabled = status !== 'EN_LIGNE';
+  const selectedConversation = conversations.find(item => String(item.id) === String(selectedId));
+  const isGroup = selectedConversation && String(selectedConversation.nature).toUpperCase() === 'GROUPE';
+  byId('audio-call').hidden = Boolean(isGroup);
+  byId('video-call').hidden = Boolean(isGroup);
+  byId('group-audio-call').hidden = !isGroup;
+  byId('group-video-call').hidden = !isGroup;
+  byId('audio-call').disabled = isGroup || status !== 'EN_LIGNE';
+  byId('video-call').disabled = isGroup || status !== 'EN_LIGNE';
+  byId('group-audio-call').disabled = !isGroup;
+  byId('group-video-call').disabled = !isGroup;
 }
 
 function selectConversation(id, name, username, status) {
@@ -782,6 +842,8 @@ window.chatflowReady = function () {
   });
   byId('audio-call').addEventListener('click', () => window.chatflow.startCall('AUDIO'));
   byId('video-call').addEventListener('click', () => window.chatflow.startCall('VIDEO'));
+  byId('group-audio-call').addEventListener('click', () => window.chatflow.startGroupCall('AUDIO'));
+  byId('group-video-call').addEventListener('click', () => window.chatflow.startGroupCall('VIDEO'));
   byId('accept-call').addEventListener('click', () => {
     const callId = byId('incoming-call').dataset.callId;
     if (!callId || byId('accept-call').disabled) return;

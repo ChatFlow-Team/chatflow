@@ -23,6 +23,12 @@ public final class ChatController {
     public Map<String,Object> downloadAttachment(String token, long blobId) throws IOException {
         return service.downloadAttachment(token, blobId);
     }
+    public Map<String,Object> startGroupCall(String token,long conversationId,String type)throws IOException{return service.startGroupCall(token,conversationId,type);}
+    public Map<String,Object> joinGroupCall(String token,long callId)throws IOException{return service.joinGroupCall(token,callId);}
+    public Map<String,Object> declineGroupCall(String token,long callId)throws IOException{return service.declineGroupCall(token,callId);}
+    public Map<String,Object> leaveGroupCall(String token,long callId)throws IOException{return service.leaveGroupCall(token,callId);}
+    public Map<String,Object> endGroupCall(String token,long callId)throws IOException{return service.endGroupCall(token,callId);}
+    public Map<String,Object> signalGroupCall(String token,long callId,long targetUserId,String type,String payload)throws IOException{return service.signalGroupCall(token,callId,targetUserId,type,payload);}
     public Map<String,Object> startCall(String token,long receiverId,String type)throws IOException{return service.startCall(token,receiverId,type);}
     public Map<String,Object> acceptCall(String token,long callId)throws IOException{return service.acceptCall(token,callId);}
     public Map<String,Object> rejectCall(String token,long callId)throws IOException{return service.rejectCall(token,callId);}
