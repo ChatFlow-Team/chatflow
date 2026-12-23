@@ -505,6 +505,31 @@ function selectConversation(id, name, username, status) {
 }
 
 // --------------------------------------------------
+// HISTORIQUE DES APPELS
+// --------------------------------------------------
+
+function callDuration(totalSeconds) {
+  const pad = value => String(value).padStart(2, '0');
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor(totalSeconds / 60) % 60;
+  const time = pad(minutes) + ':' + pad(totalSeconds % 60);
+  return hours ? hours + ':' + time : time;
+}
+
+function callLabel(call, mine) {
+  const video = call.callType === 'VIDEO';
+  const kind = video ? 'vidéo' : 'audio';
+  const icon = video ? '🎥 ' : '📞 ';
+  if (call.status === 'MISSED') {
+    return icon + 'Appel ' + kind + (mine ? ' sans réponse' : ' manqué');
+  }
+  if (call.status === 'REJECTED') {
+    return icon + 'Appel ' + kind + ' refusé';
+  }
+  return icon + 'Appel ' + kind + ' · ' + callDuration(call.durationSeconds);
+}
+
+// --------------------------------------------------
 // AFFICHAGE DES MESSAGES
 // --------------------------------------------------
 
@@ -573,7 +598,9 @@ function showMessages(id, payload) {
         mine ? 'message-bubble message-sent' : 'message-bubble'
     );
 
-    if (entry.attachment) {
+    if (entry.call) {
+      bubble.append(element('p', 'whitespace-pre-wrap', callLabel(entry.call, mine)));
+    } else if (entry.attachment) {
       const file = entry.attachment;
       const isImage = String(file.contentType || '').startsWith('image/')
         && Number(file.byteSize || 0) <= 4 * 1024 * 1024;

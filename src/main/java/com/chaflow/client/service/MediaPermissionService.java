@@ -17,6 +17,8 @@ import javafx.stage.Modality;
 import javafx.stage.StageStyle;
 import javafx.stage.Window;
 
+import java.util.prefs.Preferences;
+
 /** Requests explicit in-app consent before opening local audio/video devices. */
 public final class MediaPermissionService {
     private MediaPermissionService() { }
@@ -50,8 +52,25 @@ public final class MediaPermissionService {
         return badge;
     }
 
-    /** Must be called on the JavaFX Application Thread. Closing means refusal. */
-    public static boolean request(Window owner, boolean video) {
+    /**
+     * Must be called on the JavaFX Application Thread. Closing means refusal.
+     * An acceptance is remembered per account on this computer; a refusal is asked again.
+     */
+    public static boolean request(Window owner, boolean video, long userId) {
+        Preferences consent = Preferences.userNodeForPackage(MediaPermissionService.class);
+        String microphoneKey = "microphone." + userId;
+        String cameraKey = "camera." + userId;
+        if (consent.getBoolean(microphoneKey, false)
+                && (!video || consent.getBoolean(cameraKey, false))) return true;
+        boolean allowed = prompt(owner, video);
+        if (allowed) {
+            consent.putBoolean(microphoneKey, true);
+            if (video) consent.putBoolean(cameraKey, true);
+        }
+        return allowed;
+    }
+
+    private static boolean prompt(Window owner, boolean video) {
         Dialog<ButtonType> prompt = new Dialog<>();
         prompt.initStyle(StageStyle.TRANSPARENT);
         if (owner != null) {
@@ -69,8 +88,8 @@ public final class MediaPermissionService {
         title.setAlignment(Pos.CENTER);
         title.setMaxWidth(Double.MAX_VALUE);
         Label description = new Label(video
-                ? "ChatFlow utilisera votre caméra et votre microphone uniquement pendant cet appel vidéo."
-                : "ChatFlow utilisera votre microphone uniquement pendant cet appel audio.");
+                ? "ChatFlow utilisera votre caméra et votre microphone uniquement pendant vos appels. Votre choix sera mémorisé."
+                : "ChatFlow utilisera votre microphone uniquement pendant vos appels. Votre choix sera mémorisé.");
         description.setWrapText(true);
         description.setTextAlignment(TextAlignment.CENTER);
         description.setAlignment(Pos.CENTER);

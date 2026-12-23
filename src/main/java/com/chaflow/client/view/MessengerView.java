@@ -76,6 +76,8 @@ public final class MessengerView {
     private CallMediaSession mediaSession;
     private Stage callStage;
     private Label callStateLabel;
+    private Label callDurationLabel;
+    private Timeline callTimer;
     private volatile long activeGroupCallId = -1;
     private long activeGroupCallConversationId = -1;
     private long activeGroupCallCreatorId = -1;
@@ -162,6 +164,8 @@ public final class MessengerView {
                     long id = number(data, "callId");
                     if (id == activeCallId || id == incomingCallId) finishCall(
                             "CALL_REJECTED".equals(text(event, "event")) ? "Appel refusé." : "L’appel est terminé.");
+                    // Sent to both sides on hang-up, so this also runs for the user who hung up.
+                    refreshHistory();
                 });
             }
             case "CALL_SIGNAL" -> {
@@ -284,6 +288,10 @@ public final class MessengerView {
                 });
             }
         });
+    }
+
+    private void refreshHistory() {
+        if (selectedId > 0) loadHistory();
     }
 
     public final class Actions {
@@ -577,7 +585,7 @@ public final class MessengerView {
                     .filter(row -> number(row, "id") == selectedId).findFirst().orElse(null);
             boolean video = "VIDEO".equalsIgnoreCase(type);
             if (!MediaPermissionService.request(page.root().getScene() == null ? null
-                    : page.root().getScene().getWindow(), video)) {
+                    : page.root().getScene().getWindow(), video, account.userId())) {
                 callActionPending = false;
                 status(video ? "Autorisation de la caméra et du microphone refusée. Appel annulé."
                         : "Autorisation du microphone refusée. Appel annulé.");
@@ -614,13 +622,17 @@ public final class MessengerView {
             long id = incomingCallId;
             callActionPending = true;
             boolean video = pendingIncomingVideo;
-            boolean allowed = MediaPermissionService.request(page.root().getScene().getWindow(), video);
+            boolean allowed = MediaPermissionService.request(
+                    page.root().getScene().getWindow(), video, account.userId());
             // A terminal socket event can arrive during the modal dialog's nested event loop.
             if (closed || incomingCallId != id) return;
             if (!allowed) {
                 callRequest(() -> {
                     chat.rejectCall(account.token(), id);
-                    onUi(() -> { if (incomingCallId == id) finishCall("Autorisation refusée. Appel rejeté."); });
+                    onUi(() -> {
+                        if (incomingCallId == id) finishCall("Autorisation refusée. Appel rejeté.");
+                        refreshHistory();
+                    });
                 });
                 return;
             }
@@ -645,7 +657,10 @@ public final class MessengerView {
             callActionPending = true;
             callRequest(() -> {
                 chat.rejectCall(account.token(), id);
-                onUi(() -> { if (incomingCallId == id) finishCall("Appel refusé."); });
+                onUi(() -> {
+                    if (incomingCallId == id) finishCall("Appel refusé.");
+                    refreshHistory();
+                });
             });
         }
 
@@ -831,6 +846,7 @@ public final class MessengerView {
                         payload -> callSignalSender.send(callId, payload),
                         state -> onUi(() -> {
                             if (activeCallId != callId || revision != callRevision) return;
+                            if ("CONNECTED".equalsIgnoreCase(state)) startCallTimer();
                             String label = mediaState(state);
                             if (callStateLabel != null) {
                                 callStateLabel.setText(label);
@@ -907,7 +923,9 @@ public final class MessengerView {
         VBox identity = new VBox(18, avatar, peerName, new Label(video ? "Appel vidéo" : "Appel audio"));
         identity.setAlignment(Pos.CENTER);
         pane.setCenter(identity);
-        VBox footer = new VBox(16, callStateLabel, hangupButton);
+        callDurationLabel = new Label();
+        callDurationLabel.getStyleClass().add("call-duration");
+        VBox footer = new VBox(16, callStateLabel, callDurationLabel, hangupButton);
         footer.getStyleClass().add("call-footer");
         pane.setBottom(footer);
         callStage = new Stage();
@@ -940,8 +958,32 @@ public final class MessengerView {
         callStage.show();
     }
 
+    /** Starts once, when media first connects; a later reconnection does not reset it. */
+    private void startCallTimer() {
+        if (callTimer != null || callDurationLabel == null) return;
+        long connectedAt = System.nanoTime();
+        callDurationLabel.setText(formatDuration(0));
+        callTimer = new Timeline(new KeyFrame(Duration.millis(500), event ->
+                callDurationLabel.setText(formatDuration((System.nanoTime() - connectedAt) / 1_000_000_000L))));
+        callTimer.setCycleCount(Timeline.INDEFINITE);
+        callTimer.play();
+    }
+
+    private void stopCallTimer() {
+        if (callTimer != null) callTimer.stop();
+        callTimer = null;
+        callDurationLabel = null;
+    }
+
+    private static String formatDuration(long seconds) {
+        return seconds < 3600
+                ? String.format("%02d:%02d", seconds / 60, seconds % 60)
+                : String.format("%d:%02d:%02d", seconds / 3600, seconds % 3600 / 60, seconds % 60);
+    }
+
     private void finishCall(String message) {
         callRevision++;
+        stopCallTimer();
         mediaStarting = false;
         callActionPending = false;
         incomingCallId = -1;
@@ -1121,6 +1163,7 @@ public final class MessengerView {
         pendingCallSignals.clear();
         callSignalSender.close();
         presenceRefresh.stop();
+        stopCallTimer();
         page.detach();
         CallMediaSession closingMedia = mediaSession;
         mediaSession = null;

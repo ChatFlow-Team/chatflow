@@ -127,11 +127,44 @@ public final class ChatDAO {
           """;
         List<Map<String,Object>> out=new ArrayList<>();try(Connection c=dataSource.getConnection();PreparedStatement p=c.prepareStatement(sql)){p.setLong(1,me);p.setLong(2,me);p.setLong(3,me);try(ResultSet r=p.executeQuery()){while(r.next()){Map<String,Object> m=new LinkedHashMap<>();m.put("id",r.getLong("id_conversation"));m.put("nature",r.getString("nature"));m.put("lastActivity",r.getTimestamp("derniere_activite").toInstant().toString());m.put("otherId",r.getObject("other_id")==null?null:r.getLong("other_id"));m.put("username",r.getString("pseudo"));m.put("displayName",r.getString("nom_affiche"));m.put("phone",r.getString("numero_telephone"));m.put("status",r.getString("statut"));m.put("lastMessage",r.getString("last_message"));m.put("unreadCount",r.getLong("unread_count"));out.add(m);}}}return out;
     }
+    /** Adds the finished calls of a private conversation to its messages, oldest first. */
+    private void addCallHistory(long conversation,List<Map<String,Object>> out)throws SQLException{
+        String sql="""
+          SELECT cl.id,cl.caller_id,cl.call_type,cl.status,cl.created_at,cl.answered_at,cl.ended_at,u.pseudo,u.nom_affiche
+          FROM chatflow.conversation conv
+          JOIN chatflow.participant a ON a.id_conversation=conv.id_conversation
+          JOIN chatflow.participant b ON b.id_conversation=conv.id_conversation AND b.id_utilisateur<>a.id_utilisateur
+          JOIN chatflow.calls cl ON cl.caller_id=a.id_utilisateur AND cl.receiver_id=b.id_utilisateur
+          JOIN chatflow.utilisateur u ON u.id_utilisateur=cl.caller_id
+          WHERE conv.id_conversation=? AND conv.nature='PRIVEE' AND cl.status IN ('ENDED','REJECTED','MISSED')
+          ORDER BY cl.created_at DESC,cl.id DESC LIMIT 200
+          """;
+        try(Connection c=dataSource.getConnection();PreparedStatement p=c.prepareStatement(sql)){
+            p.setLong(1,conversation);
+            try(ResultSet r=p.executeQuery()){while(r.next()){
+                Timestamp answered=r.getTimestamp("answered_at"),ended=r.getTimestamp("ended_at");
+                Map<String,Object> call=new LinkedHashMap<>();
+                call.put("callType",r.getString("call_type"));
+                call.put("status",r.getString("status"));
+                call.put("durationSeconds",answered==null||ended==null?0L:Math.max(0L,(ended.getTime()-answered.getTime())/1000));
+                Map<String,Object> m=new LinkedHashMap<>();
+                m.put("id",r.getLong("id"));
+                m.put("type","APPEL");
+                m.put("senderId",r.getLong("caller_id"));
+                m.put("sentAt",r.getTimestamp("created_at").toInstant().toString());
+                m.put("username",r.getString("pseudo"));
+                m.put("displayName",r.getString("nom_affiche"));
+                m.put("call",call);
+                out.add(m);
+            }}
+        }
+        out.sort(Comparator.comparing(m->java.time.Instant.parse((String)m.get("sentAt"))));
+    }
     public List<Map<String,Object>> messages(long me,long conversation,int limit)throws SQLException{
         requireMember(me,conversation);
         try(Connection c=dataSource.getConnection();PreparedStatement p=c.prepareStatement("UPDATE chatflow.message_destinataire md SET statut='LU', recu_le=COALESCE(md.recu_le,CURRENT_TIMESTAMP), lu_le=CURRENT_TIMESTAMP FROM chatflow.message m WHERE md.id_message=m.id_message AND md.id_destinataire=? AND m.id_conversation=? AND md.statut<>'LU'")){p.setLong(1,me);p.setLong(2,conversation);p.executeUpdate();}
         String sql="SELECT m.id_message,m.id_expediteur,m.contenu,m.envoye_le,m.modifie_le,u.pseudo,u.nom_affiche,m.type_message,b.id,b.filename,b.content_type,b.byte_size FROM chatflow.message m JOIN chatflow.utilisateur u ON u.id_utilisateur=m.id_expediteur LEFT JOIN chatflow.active_storage_attachments a ON a.record_type='Message' AND a.record_id=m.id_message LEFT JOIN chatflow.active_storage_blobs b ON b.id=a.blob_id WHERE m.id_conversation=? AND m.supprime_le IS NULL ORDER BY m.envoye_le DESC,m.id_message DESC LIMIT ?";
-        List<Map<String,Object>> out=new ArrayList<>();try(Connection c=dataSource.getConnection();PreparedStatement p=c.prepareStatement(sql)){p.setLong(1,conversation);p.setInt(2,Math.max(1,Math.min(limit,200)));try(ResultSet r=p.executeQuery()){while(r.next()){Map<String,Object> m=new LinkedHashMap<>();m.put("id",r.getLong(1));m.put("senderId",r.getLong(2));m.put("content",r.getString(3));m.put("sentAt",r.getTimestamp(4).toInstant().toString());m.put("editedAt",r.getTimestamp(5)==null?null:r.getTimestamp(5).toInstant().toString());m.put("username",r.getString(6));m.put("displayName",r.getString(7));m.put("type",r.getString(8));if(r.getObject(9)!=null){Map<String,Object> attachment=new LinkedHashMap<>();attachment.put("id",r.getLong(9));attachment.put("filename",r.getString(10));attachment.put("contentType",r.getString(11));attachment.put("byteSize",r.getLong(12));m.put("attachment",attachment);}out.add(m);}}}Collections.reverse(out);return out;
+        List<Map<String,Object>> out=new ArrayList<>();try(Connection c=dataSource.getConnection();PreparedStatement p=c.prepareStatement(sql)){p.setLong(1,conversation);p.setInt(2,Math.max(1,Math.min(limit,200)));try(ResultSet r=p.executeQuery()){while(r.next()){Map<String,Object> m=new LinkedHashMap<>();m.put("id",r.getLong(1));m.put("senderId",r.getLong(2));m.put("content",r.getString(3));m.put("sentAt",r.getTimestamp(4).toInstant().toString());m.put("editedAt",r.getTimestamp(5)==null?null:r.getTimestamp(5).toInstant().toString());m.put("username",r.getString(6));m.put("displayName",r.getString(7));m.put("type",r.getString(8));if(r.getObject(9)!=null){Map<String,Object> attachment=new LinkedHashMap<>();attachment.put("id",r.getLong(9));attachment.put("filename",r.getString(10));attachment.put("contentType",r.getString(11));attachment.put("byteSize",r.getLong(12));m.put("attachment",attachment);}out.add(m);}}}Collections.reverse(out);addCallHistory(conversation,out);return out;
     }
     public Map<String,Object> sendMessage(long me,long conversation,String content)throws SQLException{
         String body=content==null?"":content.trim();if(body.isEmpty()||body.length()>4000)throw new IllegalArgumentException("Message must contain 1–4000 characters.");
