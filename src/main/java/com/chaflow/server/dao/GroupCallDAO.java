@@ -46,6 +46,42 @@ public final class GroupCallDAO {
         }
     }
 
+    /** Invites a newly added group member into the group's currently active call, if the actor is joined. */
+    public Map<String,Object> inviteNewMember(long actor, long conversationId, long target) throws SQLException {
+        try (Connection c=dataSource.getConnection()) {
+            c.setAutoCommit(false);
+            try {
+                long callId = -1;
+                try (PreparedStatement p=c.prepareStatement("SELECT gc.id FROM chatflow.group_calls gc JOIN chatflow.group_call_participants p ON p.call_id=gc.id WHERE gc.conversation_id=? AND gc.status IN ('RINGING','ACTIVE') AND p.user_id=? AND p.status='JOINED' ORDER BY gc.id DESC LIMIT 1 FOR UPDATE OF gc")) {
+                    p.setLong(1,conversationId); p.setLong(2,actor);
+                    try (ResultSet r=p.executeQuery()) { if (r.next()) callId=r.getLong(1); }
+                }
+                if (callId < 0) { c.commit(); return null; }
+                requireGroupMember(c,conversationId,target);
+                try (PreparedStatement p=c.prepareStatement("SELECT status FROM chatflow.group_call_participants WHERE call_id=? AND user_id=? FOR UPDATE")) {
+                    p.setLong(1,callId); p.setLong(2,target);
+                    try (ResultSet r=p.executeQuery()) {
+                        if (r.next()) {
+                            String current = r.getString(1);
+                            if ("JOINED".equals(current) || "INVITED".equals(current)) { Map<String,Object> existing=getCall(c,callId,target); c.commit(); return existing; }
+                        }
+                    }
+                }
+                try (PreparedStatement p=c.prepareStatement("SELECT count(*) FROM chatflow.group_call_participants WHERE call_id=? AND status IN ('JOINED','INVITED')")) {
+                    p.setLong(1,callId); try (ResultSet r=p.executeQuery()) { r.next(); if (r.getInt(1)>=MAX_PARTICIPANTS) throw new IllegalArgumentException("L'appel est complet (10 participants maximum)."); }
+                }
+                try (PreparedStatement p=c.prepareStatement("INSERT INTO chatflow.group_call_participants(call_id,user_id,status) VALUES(?,?,'INVITED') ON CONFLICT(call_id,user_id) DO UPDATE SET status='INVITED',invited_at=CURRENT_TIMESTAMP,joined_at=NULL,left_at=NULL")) {
+                    p.setLong(1,callId); p.setLong(2,target); p.executeUpdate();
+                }
+                Map<String,Object> invitation=getCall(c,callId,target);
+                c.commit(); return invitation;
+            } catch (Exception error) {
+                c.rollback(); if (error instanceof SQLException sql) throw sql;
+                if (error instanceof RuntimeException runtime) throw runtime; throw new SQLException(error);
+            }
+        }
+    }
+
     public Map<String,Object> join(long actor, long callId) throws SQLException {
         try (Connection c=dataSource.getConnection()) {
             c.setAutoCommit(false);

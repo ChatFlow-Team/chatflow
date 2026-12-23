@@ -6,7 +6,10 @@ const search = byId('search');
 const message = byId('message');
 const send = byId('send');
 const attachment = byId('attachment');
+const videoAttachment = byId('video-attachment');
+const videoRecord = byId('video-record');
 const attach = byId('attach');
+const voiceRecord = byId('voice-record');
 
 const drafts = new Map();
 const pending = new Set();
@@ -17,8 +20,17 @@ let failedAttachment = null;
 let accountId;
 let selectedId;
 let conversations = [];
+let knownFriends = [];
 let imageLightbox;
 let imageLightboxImage;
+let voiceRecorder = null;
+let voiceChunks = [];
+let voiceStream = null;
+let voiceRecording = false;
+let videoRecorder = null;
+let videoChunks = [];
+let videoStream = null;
+let videoRecording = false;
 
 // Conserver un seul contexte audio
 let audioContext = null;
@@ -28,7 +40,7 @@ const MAX_ATTACHMENT_SIZE = 12 * 1024 * 1024;
 
 const ALLOWED_EXTENSIONS = [
   'png', 'jpg', 'jpeg', 'gif', 'webp',
-  'pdf', 'doc', 'docx', 'txt'
+  'pdf', 'doc', 'docx', 'txt', 'webm', 'ogg', 'wav', 'm4a', 'mp4', 'mov'
 ];
 
 // --------------------------------------------------
@@ -250,6 +262,30 @@ function showStatus(message, type = 'info', showRetry = false) {
 // TRANSFERT DES PIECES JOINTES (les fonctions manquaient dans cette version)
 // --------------------------------------------------
 
+function validateAndUploadSelectedFile(file, input) {
+  if (!selectedId) {
+    showStatus('Sélectionnez une conversation avant de joindre un fichier.', 'error', true);
+    input.value = '';
+    return;
+  }
+  if (!isAllowedFile(file)) {
+    showStatus('Format non pris en charge. Choisissez une image, un PDF, DOC, DOCX, TXT, audio ou vidéo.', 'error', true);
+    input.value = '';
+    return;
+  }
+  if (file.size <= 0) {
+    showStatus('Le fichier est vide.', 'error', true);
+    input.value = '';
+    return;
+  }
+  if (file.size > MAX_ATTACHMENT_SIZE) {
+    showStatus('Fichier trop volumineux (maximum 12 Mo).', 'error', true);
+    input.value = '';
+    return;
+  }
+  startAttachmentUpload({ conversationId: String(selectedId), file, input });
+}
+
 function isAllowedFile(file) {
   const extension = String(file.name || '').split('.').pop().toLowerCase();
   return ALLOWED_EXTENSIONS.includes(extension);
@@ -258,13 +294,18 @@ function isAllowedFile(file) {
 function startAttachmentUpload(item) {
   if (!item || !item.file || attachmentBusy) return;
   attachmentBusy = true;
+  failedAttachment = item;
   attach.disabled = true;
+  voiceRecord.disabled = true;
+  videoRecord.disabled = true;
   showStatus('Préparation de « ' + item.file.name + ' »…', 'info');
 
   const reader = new FileReader();
   reader.onerror = () => {
     attachmentBusy = false;
     attach.disabled = !selectedId;
+    voiceRecord.disabled = !selectedId;
+    videoRecord.disabled = !selectedId;
     showStatus('Impossible de lire ce fichier. Réessayez.', 'error', true);
   };
   reader.onload = () => {
@@ -273,6 +314,8 @@ function startAttachmentUpload(item) {
     if (separator < 0) {
       attachmentBusy = false;
       attach.disabled = !selectedId;
+      voiceRecord.disabled = !selectedId;
+      videoRecord.disabled = !selectedId;
       showStatus('Format de fichier illisible.', 'error', true);
       return;
     }
@@ -280,6 +323,8 @@ function startAttachmentUpload(item) {
     if (!item.base64 || item.base64.length > 16777216) {
       attachmentBusy = false;
       attach.disabled = !selectedId;
+      voiceRecord.disabled = !selectedId;
+      videoRecord.disabled = !selectedId;
       showStatus('Fichier trop volumineux (maximum 12 Mo).', 'error', true);
       return;
     }
@@ -297,6 +342,87 @@ function retryAttachment() {
   if (!failedAttachment || attachmentBusy) return;
   startAttachmentUpload(failedAttachment);
 }
+
+async function toggleVoiceRecording() {
+  if (voiceRecording) {
+    voiceRecorder?.stop();
+    voiceRecord.disabled = true;
+    voiceRecord.textContent = '…';
+    return;
+  }
+  if (!selectedId || attachmentBusy) return;
+  // JavaFX WebView versions without MediaRecorder can still send an audio recording
+  // created by the operating system or another recorder application.
+  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
+    showStatus('L’enregistrement audio direct n’est pas pris en charge par cette version du moteur WebView. Aucun fichier ne sera demandé.', 'error');
+    return;
+  }
+  try {
+    voiceStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const preferred = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/webm', 'audio/ogg']
+      .find(type => MediaRecorder.isTypeSupported(type));
+    voiceRecorder = new MediaRecorder(voiceStream, preferred ? { mimeType: preferred } : undefined);
+    voiceChunks = [];
+    voiceRecorder.ondataavailable = event => { if (event.data?.size) voiceChunks.push(event.data); };
+    voiceRecorder.onerror = () => {
+      showStatus('Erreur pendant l’enregistrement vocal.', 'error');
+      voiceRecording = false;
+      voiceRecord.textContent = '🎙';
+      voiceRecord.disabled = !selectedId;
+      voiceStream?.getTracks().forEach(track => track.stop());
+      voiceStream = null;
+    };
+    voiceRecorder.onstop = () => {
+      const blob = new Blob(voiceChunks, { type: voiceRecorder.mimeType || 'audio/webm' });
+      voiceStream?.getTracks().forEach(track => track.stop());
+      voiceStream = null;
+      voiceRecording = false;
+      voiceRecord.textContent = '🎙';
+      voiceRecord.title = 'Enregistrer un message vocal';
+      voiceRecord.disabled = !selectedId;
+      if (!blob.size) { showStatus('Enregistrement vocal vide.', 'error'); return; }
+      if (blob.size > 12 * 1024 * 1024) { showStatus('Message vocal trop volumineux (12 Mo maximum).', 'error'); return; }
+      const extension = blob.type.includes('ogg') ? 'ogg' : blob.type.includes('mp4') ? 'm4a' : 'webm';
+      startAttachmentUpload({
+        conversationId: String(selectedId),
+        file: new File([blob], 'message-vocal-' + Date.now() + '.' + extension, { type: blob.type })
+      });
+    };
+    voiceRecorder.start();
+    voiceRecording = true;
+    voiceRecord.textContent = '■';
+    voiceRecord.title = 'Arrêter et envoyer le message vocal';
+    showStatus('Enregistrement en cours… Appuyez de nouveau pour envoyer.', 'info');
+  } catch (error) {
+    showStatus('Accès au microphone refusé ou indisponible.', 'error');
+  }
+}
+
+async function toggleVideoRecording() {
+  if (videoRecording) { videoRecorder?.stop(); videoRecord.disabled = true; videoRecord.textContent = '…'; return; }
+  if (!selectedId || attachmentBusy) return;
+  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) { videoAttachment.click(); return; }
+  try {
+    videoStream = await navigator.mediaDevices.getUserMedia({video:true, audio:true});
+    const mime = ['video/webm;codecs=vp9,opus','video/webm;codecs=vp8,opus','video/webm']
+      .find(type => MediaRecorder.isTypeSupported(type));
+    videoRecorder = new MediaRecorder(videoStream, mime ? {mimeType:mime} : undefined);
+    videoChunks = [];
+    videoRecorder.ondataavailable = e => { if (e.data?.size) videoChunks.push(e.data); };
+    videoRecorder.onerror = () => { showStatus('Erreur pendant l’enregistrement vidéo.', 'error'); stopVideoTracks(); videoRecording=false; videoRecord.textContent='▣'; videoRecord.disabled=!selectedId; };
+    videoRecorder.onstop = () => {
+      const blob = new Blob(videoChunks, {type:videoRecorder.mimeType || 'video/webm'});
+      stopVideoTracks(); videoRecording=false; videoRecord.textContent='▣'; videoRecord.title='Enregistrer un message vidéo'; videoRecord.disabled=!selectedId;
+      if (!blob.size) { showStatus('Enregistrement vidéo vide.', 'error'); return; }
+      if (blob.size > MAX_ATTACHMENT_SIZE) { showStatus('Vidéo trop volumineuse (12 Mo maximum).', 'error'); return; }
+      const ext = blob.type.includes('mp4') ? 'mp4' : 'webm';
+      startAttachmentUpload({conversationId:String(selectedId), file:new File([blob], 'message-video-'+Date.now()+'.'+ext, {type:blob.type})});
+    };
+    videoRecorder.start(); videoRecording=true; videoRecord.textContent='■'; videoRecord.title='Arrêter et envoyer la vidéo';
+    showStatus('Enregistrement vidéo en cours… Appuyez de nouveau pour envoyer.', 'info');
+  } catch (error) { stopVideoTracks(); showStatus('Accès à la caméra ou au microphone refusé/indisponible.', 'error'); }
+}
+function stopVideoTracks() { videoStream?.getTracks().forEach(track=>track.stop()); videoStream=null; }
 
 function dateKey(date) {
   return date.toLocaleDateString('fr-FR');
@@ -476,6 +602,8 @@ function showContact(name, username, status) {
   byId('video-call').disabled = isGroup || status !== 'EN_LIGNE';
   byId('group-audio-call').disabled = !isGroup;
   byId('group-video-call').disabled = !isGroup;
+  byId('manage-group').hidden = !isGroup;
+  byId('manage-group').disabled = !isGroup;
 }
 
 function selectConversation(id, name, username, status) {
@@ -489,6 +617,8 @@ function selectConversation(id, name, username, status) {
     message.value = drafts.get(id) || '';
     message.disabled = false;
     attach.disabled = attachmentBusy;
+    voiceRecord.disabled = attachmentBusy;
+    videoRecord.disabled = attachmentBusy;
     send.disabled = pending.has(id);
 
     byId('messages').replaceChildren(
@@ -602,8 +732,10 @@ function showMessages(id, payload) {
       bubble.append(element('p', 'whitespace-pre-wrap', callLabel(entry.call, mine)));
     } else if (entry.attachment) {
       const file = entry.attachment;
+      const isAudio = String(file.contentType || '').startsWith('audio/');
       const isImage = String(file.contentType || '').startsWith('image/')
         && Number(file.byteSize || 0) <= 4 * 1024 * 1024;
+      const isVideo = String(file.contentType || '').startsWith('video/');
 
       const download = element('button', isImage ? 'attachment-download-overlay' : 'attachment-download');
       download.type = 'button';
@@ -612,7 +744,22 @@ function showMessages(id, payload) {
       download.append(downloadIcon());
       download.addEventListener('click', () => window.chatflow.downloadAttachment(String(file.id), file.filename));
 
-      if (isImage) {
+      if (isAudio) {
+        const player = element('audio', 'w-full');
+        player.controls = true;
+        player.preload = 'none';
+        player.dataset.attachmentId = String(file.id);
+        player.setAttribute('aria-label', 'Message vocal');
+        bubble.append(player);
+        window.chatflow.previewAttachment(String(file.id));
+      } else if (isVideo) {
+        const player = element('video', 'w-full rounded-lg');
+        player.controls = true; player.preload = 'metadata'; player.playsInline = true;
+        player.dataset.videoAttachmentId = String(file.id);
+        player.setAttribute('aria-label', 'Message vidéo');
+        bubble.append(player, download);
+        window.chatflow.previewAttachment(String(file.id));
+      } else if (isImage) {
         const frame = element('div', 'message-image-frame');
         const previewButton = element('button', 'message-image-button');
         previewButton.type = 'button';
@@ -733,10 +880,31 @@ function showSearch(payload) {
   );
 }
 
+function renderGroupContactChoices() {
+  const container = byId('group-contact-options');
+  container.textContent = '';
+  if (!knownFriends.length) {
+    container.append(element('p', 'text-xs text-muted', 'Aucun contact existant. Ajoutez d’abord des contacts.'));
+    return;
+  }
+  for (const person of knownFriends) {
+    const label = element('label', 'flex items-center gap-2 border-b border-line py-2 text-[13px]');
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.value = String(person.id);
+    checkbox.className = 'h-4 w-4';
+    const name = element('span', 'font-semibold', person.displayName || person.username);
+    const phone = element('span', 'ml-auto text-xs text-muted', person.phone || '');
+    label.append(checkbox, name, phone);
+    container.append(label);
+  }
+}
+
 function showContacts(friends, requests) {
+  knownFriends = JSON.parse(friends);
   renderPeople(
       'friends',
-      JSON.parse(friends),
+      knownFriends,
       'Aucun contact.',
       person => [
         messageContact(person),
@@ -812,65 +980,55 @@ window.chatflowReady = function () {
     window.chatflow.send(body);
   });
 
-  // Ouvrir le sélecteur de fichiers
+  // Ouvrir le sélecteur de fichiers puis démarrer réellement le transfert.
   attach.addEventListener('click', () => {
+    if (!selectedId || attachmentBusy) return;
     attachment.click();
   });
 
-  // Sélection et validation d'un fichier
+  // L'ancien code ouvrait le sélecteur mais n'écoutait jamais son événement
+  // change : aucun fichier sélectionné n'était donc envoyé.
   attachment.addEventListener('change', () => {
     const file = attachment.files && attachment.files[0];
-
-    if (!file || attachmentBusy || !selectedId) {
-      return;
-    }
-
-    // Vérifier si le fichier est vide
-    if (file.size === 0) {
-      showStatus(
-          'Le fichier est vide. Choisissez un autre fichier.',
-          'error'
-      );
-
-      attachment.value = '';
-      return;
-    }
-
-    // Vérifier la taille maximale
-    if (file.size > MAX_ATTACHMENT_SIZE) {
-      showStatus(
-          'Fichier trop volumineux. La taille maximale autorisée est de 12 Mo.',
-          'error'
-      );
-
-      attachment.value = '';
-      return;
-    }
-
-    // Vérifier le format du fichier
-    if (!isAllowedFile(file)) {
-      showStatus(
-          'Format non autorisé. Formats acceptés : PNG, JPG, JPEG, GIF, WEBP, PDF, DOC, DOCX et TXT.',
-          'error'
-      );
-
-      attachment.value = '';
-      return;
-    }
-
-    // Conserver le fichier pour permettre une nouvelle tentative
-    failedAttachment = {
-      file: file,
-      conversationId: String(selectedId),
-      base64: null
-    };
-
-    startAttachmentUpload(failedAttachment);
+    if (!file) return;
+    validateAndUploadSelectedFile(file, attachment);
   });
+
+  videoAttachment.addEventListener('change', () => {
+    const file = videoAttachment.files && videoAttachment.files[0];
+    if (!file) return;
+    validateAndUploadSelectedFile(file, videoAttachment);
+  });
+
   byId('audio-call').addEventListener('click', () => window.chatflow.startCall('AUDIO'));
   byId('video-call').addEventListener('click', () => window.chatflow.startCall('VIDEO'));
   byId('group-audio-call').addEventListener('click', () => window.chatflow.startGroupCall('AUDIO'));
   byId('group-video-call').addEventListener('click', () => window.chatflow.startGroupCall('VIDEO'));
+  const createDialog = byId('create-group-dialog');
+  byId('new-group').addEventListener('click', () => {
+    renderGroupContactChoices();
+    createDialog.showModal();
+  });
+  byId('cancel-create-group').addEventListener('click', () => createDialog.close());
+  byId('close-create-group').addEventListener('click', () => createDialog.close());
+  byId('create-group-form').addEventListener('submit', event => {
+    event.preventDefault();
+    const name = byId('group-name').value.trim();
+    const selected = [...byId('group-contact-options').querySelectorAll('input[type=checkbox]:checked')].map(input => input.value);
+    if (!name) return;
+    if (!selected.length) { showStatus('Sélectionnez au moins un contact.', 'error'); return; }
+    window.chatflow.createGroup(name, selected.join(','));
+    createDialog.close(); byId('create-group-form').reset();
+  });
+  const addMemberDialog = byId('add-group-member-dialog');
+  byId('manage-group').addEventListener('click', () => addMemberDialog.showModal());
+  byId('cancel-add-group-member').addEventListener('click', () => addMemberDialog.close());
+  byId('close-add-group-member').addEventListener('click', () => addMemberDialog.close());
+  byId('add-group-member-form').addEventListener('submit', event => {
+    event.preventDefault(); const phone = byId('new-member-phone').value.trim();
+    if (!phone) return; window.chatflow.addGroupMember(String(selectedId), phone);
+    addMemberDialog.close(); byId('add-group-member-form').reset();
+  });
   byId('accept-call').addEventListener('click', () => {
     const callId = byId('incoming-call').dataset.callId;
     if (!callId || byId('accept-call').disabled) return;
@@ -908,6 +1066,17 @@ window.incomingCall = function (callId, label, name) {
 
 window.callState = function (state) {
   showStatus('Appel : ' + String(state).toLowerCase() + '.', 'info');
+};
+
+window.showVideoAttachment = function (blobId, mime, base64) {
+  const player = document.querySelector('video[data-video-attachment-id="' + CSS.escape(String(blobId)) + '"]');
+  if (!player) return;
+  player.src = 'data:' + mime + ';base64,' + base64;
+};
+
+window.showAudioAttachment = function (blobId, mime, base64) {
+  const player = document.querySelector('audio[data-attachment-id="' + CSS.escape(String(blobId)) + '"]');
+  if (player && base64) player.src = 'data:' + mime + ';base64,' + base64;
 };
 
 window.showAttachmentPreview = function (id, mime, base64) {
@@ -970,11 +1139,14 @@ function attachmentFinished(message, successful = false) {
   attachmentBusy = false;
 
   attach.disabled = !selectedId;
+  voiceRecord.disabled = !selectedId;
+  videoRecord.disabled = !selectedId;
 
   if (successful) {
     // Envoi réussi
     failedAttachment = null;
     attachment.value = '';
+    videoAttachment.value = '';
 
     showStatus(message, 'success');
 

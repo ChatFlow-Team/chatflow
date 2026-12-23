@@ -21,4 +21,7 @@ public final class JdbcChatRepository implements ChatRepository {
     public List<Map<String,Object>> messages(long me,long conversation,int limit)throws SQLException{return dao.messages(me,conversation,limit);}
     public Map<String,Object> sendMessage(long me,long conversation,String content)throws SQLException{return dao.sendMessage(me,conversation,content);}
     public List<Long> activeParticipantIds(long me,long conversation)throws SQLException{return dao.activeParticipantIds(me,conversation);}
+    public Map<String,Object> createGroup(long owner,String name,List<Long> members)throws SQLException{return dao.createGroup(owner,name,members);}
+    public Map<String,Object> addGroupMember(long actor,long conversation,long target)throws SQLException{return dao.addGroupMember(actor,conversation,target);}
+    public List<Map<String,Object>> groupMembers(long actor,long conversation)throws SQLException{return dao.groupMembers(actor,conversation);}
 }

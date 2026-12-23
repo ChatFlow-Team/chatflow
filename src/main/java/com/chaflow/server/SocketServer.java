@@ -183,6 +183,33 @@ public final class SocketServer {
 
                     case "OPEN_DIRECT" -> { require(f,3); yield Map.of("conversationId",CHAT.openDirectConversation(me,Long.parseLong(dec(f[2])))); }
 
+                    case "GROUP_CREATE" -> {
+                        require(f,4);
+                        List<Long> members = dec(f[3]).isBlank() ? List.of() : Arrays.stream(dec(f[3]).split(","))
+                                .map(String::trim).filter(v -> !v.isEmpty()).map(Long::parseLong).toList();
+                        Map<String,Object> group = CHAT.createGroup(me, dec(f[2]), members);
+                        long conversationId = ((Number) group.get("conversationId")).longValue();
+                        Map<String,Object> event = Map.of("event","GROUP_CONVERSATION_UPDATED","data",Map.of("conversationId",conversationId));
+                        for (Long recipient : CHAT.activeParticipantIds(me, conversationId)) CONNECTIONS.publish(recipient,event);
+                        yield group;
+                    }
+                    case "GROUP_ADD_MEMBER" -> {
+                        require(f,4);
+                        long conversationId = Long.parseLong(dec(f[2]));
+                        long target = Long.parseLong(dec(f[3]));
+                        Map<String,Object> member = CHAT.addGroupMember(me, conversationId, target);
+                        Map<String,Object> event = Map.of("event","GROUP_CONVERSATION_UPDATED","data",Map.of("conversationId",conversationId));
+                        for (Long recipient : CHAT.activeParticipantIds(me, conversationId)) CONNECTIONS.publish(recipient,event);
+                        CONNECTIONS.publish(target,event);
+                        Map<String,Object> liveInvitation = GROUP_CALLS.inviteNewMember(me, conversationId, target);
+                        if (liveInvitation != null) {
+                            boolean delivered = CONNECTIONS.publish(target,Map.of("event","GROUP_CALL_INVITED","data",liveInvitation));
+                            if (!delivered) throw new IllegalArgumentException("Membre ajouté au groupe, mais il est hors ligne : il ne peut pas recevoir l'invitation à l'appel maintenant.");
+                        }
+                        yield member;
+                    }
+                    case "GROUP_MEMBERS" -> { require(f,3); yield CHAT.groupMembers(me,Long.parseLong(dec(f[2]))); }
+
                     case "CONVERSATIONS" -> {
                         var conversations = CHAT.conversations(me);
                         for (var conversation : conversations) {
@@ -339,6 +366,7 @@ public final class SocketServer {
                         require(f,4);
                         long conversationId = Long.parseLong(dec(f[2]));
                         Map<String,Object> call = GROUP_CALLS.start(me, conversationId, dec(f[3]));
+                        call.put("participants", GROUP_CALLS.joinedUsers(me, ((Number) call.get("callId")).longValue()));
                         Map<String,Object> event = Map.of("event","GROUP_CALL_INVITED","data",call);
                         for (Long recipient : CHAT.activeParticipantIds(me, conversationId)) {
                             if (recipient != me) CONNECTIONS.publish(recipient,event);
@@ -350,6 +378,7 @@ public final class SocketServer {
                         require(f,3);
                         long callId = Long.parseLong(dec(f[2]));
                         Map<String,Object> call = GROUP_CALLS.join(me,callId);
+                        call.put("participants", GROUP_CALLS.joinedUsers(me, callId));
                         Map<String,Object> event = Map.of("event","GROUP_CALL_PARTICIPANT_JOINED","data",Map.of("call",call,"userId",me));
                         for (Long recipient : GROUP_CALLS.joinedUsers(me,callId)) if (recipient != me) CONNECTIONS.publish(recipient,event);
                         yield call;

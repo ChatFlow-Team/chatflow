@@ -23,6 +23,9 @@ public final class SocketService implements AutoCloseable {
     public Map<String,Object> removeFriend(String token,long id)throws IOException{return transport.removeFriend(token,id);}
     public long openDirect(String token,long id)throws IOException{return transport.openDirect(token,id);}
     public List<Map<String,Object>> conversations(String token)throws IOException{return transport.conversations(token);}
+    public Map<String,Object> createGroup(String token,String name,List<Long> ids)throws IOException{return transport.createGroup(token,name,ids);}
+    public Map<String,Object> addGroupMember(String token,long conversation,long user)throws IOException{return transport.addGroupMember(token,conversation,user);}
+    public List<Map<String,Object>> groupMembers(String token,long conversation)throws IOException{return transport.groupMembers(token,conversation);}
     public List<Map<String,Object>> messages(String token,long id)throws IOException{return transport.messages(token,id);}
     public Map<String,Object> sendMessage(String token,long id,String body)throws IOException{return transport.sendMessage(token,id,body);}
     public Map<String,Object> uploadAttachment(String token,long id,String name,String mime,String data)throws IOException{return transport.uploadAttachment(token,id,name,mime,data);}

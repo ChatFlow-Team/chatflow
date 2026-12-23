@@ -17,4 +17,7 @@ public interface ChatRepository {
     List<Map<String,Object>> messages(long me, long conversation, int limit) throws SQLException;
     Map<String,Object> sendMessage(long me, long conversation, String content) throws SQLException;
     List<Long> activeParticipantIds(long me, long conversation) throws SQLException;
+    Map<String,Object> createGroup(long owner, String name, List<Long> memberIds) throws SQLException;
+    Map<String,Object> addGroupMember(long actor, long conversation, long target) throws SQLException;
+    List<Map<String,Object>> groupMembers(long actor, long conversation) throws SQLException;
 }
