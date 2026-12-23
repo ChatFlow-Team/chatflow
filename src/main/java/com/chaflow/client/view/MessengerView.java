@@ -880,14 +880,17 @@ public final class MessengerView {
         groupCallStateLabel = new Label(message);
         groupCallStateLabel.setWrapText(true);
         Label title = new Label("Appel " + ("VIDEO".equalsIgnoreCase(activeGroupCallType) ? "vidéo" : "audio") + " de groupe");
-        title.setStyle("-fx-font-size: 20px; -fx-font-weight: bold;");
-        groupCallParticipantsLabel = new Label("Participants connectés : " + groupCallParticipantCount + "/10");
-        Label conversation = new Label("Conversation de groupe " + activeGroupCallConversationId + " · maximum 10 participants");
-        Label mediaNotice = new Label("Connexion audio/vidéo sécurisée entre les participants…");
+        title.setStyle("-fx-font-size: 23px; -fx-font-weight: 800; -fx-text-fill: #191b32;");
+        groupCallParticipantsLabel = new Label("●  " + groupCallParticipantCount + " participant(s) connecté(s) · 10 maximum");
+        groupCallParticipantsLabel.setStyle("-fx-background-color: #eee9ff; -fx-text-fill: #6042ce; -fx-font-size: 13px; -fx-font-weight: bold; -fx-padding: 10 16; -fx-background-radius: 18;");
+        Label conversation = new Label("Salon de groupe · " + activeGroupCallConversationId);
+        conversation.setStyle("-fx-text-fill: #65627a; -fx-font-size: 12px;");
+        Label mediaNotice = new Label("Votre audio et votre vidéo sont connectés directement aux autres participants.");
         mediaNotice.setWrapText(true);
         groupVideoGrid = new FlowPane(12, 12);
         groupVideoGrid.setPrefWrapLength(650);
         groupVideoGrid.setAlignment(Pos.CENTER);
+        groupVideoGrid.setStyle("-fx-background-color: #f5f3fb; -fx-background-radius: 18; -fx-padding: 18;");
         groupMicrophoneEnabled = true;
         groupCameraActive = groupVideoEnabled;
         groupMuteButton = new Button("🎙 Micro activé");
@@ -900,10 +903,15 @@ public final class MessengerView {
         Button end = new Button("Terminer pour tous");
         end.setOnAction(e -> new Actions().endGroupCall());
         end.setDisable(activeGroupCallCreatorId != account.userId());
-        HBox controls = new HBox(12, groupMuteButton, groupCameraButton, leave, end); controls.setAlignment(Pos.CENTER);
-        VBox content = new VBox(14, title, conversation, groupCallParticipantsLabel,
+        groupMuteButton.setStyle("-fx-background-color: #eee9ff; -fx-text-fill: #6042ce; -fx-font-weight: bold; -fx-background-radius: 12; -fx-padding: 11 16;");
+        groupCameraButton.setStyle("-fx-background-color: #eee9ff; -fx-text-fill: #6042ce; -fx-font-weight: bold; -fx-background-radius: 12; -fx-padding: 11 16;");
+        leave.setStyle("-fx-background-color: #fff0ef; -fx-text-fill: #b42318; -fx-font-weight: bold; -fx-background-radius: 12; -fx-padding: 11 16;");
+        end.setStyle("-fx-background-color: #b42318; -fx-text-fill: white; -fx-font-weight: bold; -fx-background-radius: 12; -fx-padding: 11 16;");
+        HBox controls = new HBox(10, groupMuteButton, groupCameraButton, leave, end); controls.setAlignment(Pos.CENTER);
+        VBox content = new VBox(16, title, conversation, groupCallParticipantsLabel,
                 groupCallStateLabel, mediaNotice, groupVideoGrid, controls);
-        content.setAlignment(Pos.CENTER); content.setPadding(new Insets(28));
+        content.setAlignment(Pos.CENTER); content.setPadding(new Insets(30));
+        content.setStyle("-fx-background-color: linear-gradient(to bottom right, #ffffff, #f5f2ff);");
         groupCallStage = new Stage();
         if (page.root().getScene() != null) groupCallStage.initOwner(page.root().getScene().getWindow());
         groupCallStage.setTitle("ChatFlow · Appel de groupe");

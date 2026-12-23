@@ -459,6 +459,25 @@ function timeLabel(date) {
 // CONVERSATIONS
 // --------------------------------------------------
 
+function formatFileSize(bytes) {
+  const size = Number(bytes || 0);
+  if (!Number.isFinite(size) || size <= 0) return 'Taille inconnue';
+  if (size < 1024) return size + ' octets';
+  if (size < 1024 * 1024) return (size / 1024).toFixed(1) + ' Ko';
+  return (size / (1024 * 1024)).toFixed(1) + ' Mo';
+}
+
+function fileGlyph(filename, contentType) {
+  const type = String(contentType || '').toLowerCase();
+  const ext = String(filename || '').split('.').pop().toLowerCase();
+  if (type.includes('pdf') || ext === 'pdf') return 'PDF';
+  if (['doc', 'docx'].includes(ext)) return 'DOC';
+  if (['xls', 'xlsx', 'csv'].includes(ext)) return 'XLS';
+  if (['zip', 'rar', '7z'].includes(ext)) return 'ZIP';
+  if (['txt', 'md'].includes(ext)) return 'TXT';
+  return 'FILE';
+}
+
 function renderConversations() {
   const list = byId('conversations');
   const focusedId = document.activeElement.dataset.conversation;
@@ -772,6 +791,19 @@ function showMessages(id, payload) {
         frame.append(previewButton, download);
         bubble.append(frame);
         window.chatflow.previewAttachment(String(file.id));
+      } else {
+        // Documents and other files get a visible card with a download action.
+        const card = element('div', 'attachment-file-card');
+        const details = element('div', 'attachment-file-details');
+        const glyph = element('span', 'attachment-file-glyph', fileGlyph(file.filename, file.contentType));
+        const meta = element('div', 'attachment-file-meta');
+        meta.append(element('strong', 'attachment-file-name', file.filename || 'Fichier joint'));
+        meta.append(element('span', 'attachment-file-size', formatFileSize(file.byteSize)));
+        details.append(glyph, meta);
+        download.className = 'attachment-download attachment-file-download';
+        download.append(element('span', '', 'Télécharger'));
+        card.append(details, download);
+        bubble.append(card);
       }
 
     } else {
