@@ -32,6 +32,14 @@ import javafx.stage.Stage;
 import javafx.util.Duration;
 
 import java.io.IOException;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import javax.sound.sampled.AudioFileFormat;
+import javax.sound.sampled.AudioFormat;
+import javax.sound.sampled.AudioInputStream;
+import javax.sound.sampled.AudioSystem;
+import javax.sound.sampled.DataLine;
+import javax.sound.sampled.TargetDataLine;
 import java.nio.file.AccessDeniedException;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileAlreadyExistsException;
@@ -319,6 +327,85 @@ public final class MessengerView {
     }
 
     public final class Actions {
+        private volatile TargetDataLine nativeVoiceLine;
+        private volatile Thread nativeVoiceThread;
+        private volatile String nativeVoiceConversationId;
+        private volatile boolean nativeVoiceStopRequested;
+
+        /** Native microphone fallback for JavaFX WebView builds without MediaRecorder. */
+        public void startVoiceRecording(String conversationId) {
+            if (closed || conversationId == null || !conversationId.matches("[0-9]+"))
+                throw new IllegalArgumentException("Conversation invalide.");
+            if (nativeVoiceLine != null) throw new IllegalStateException("Un enregistrement est déjà en cours.");
+            long id = Long.parseLong(conversationId);
+            if (id <= 0 || id != selectedId) throw new IllegalStateException("Sélectionnez une conversation active.");
+            if (!MediaPermissionService.request(page.root().getScene() == null ? null
+                    : page.root().getScene().getWindow(), false, account.userId()))
+                throw new IllegalStateException("Autorisation du microphone refusée.");
+
+            AudioFormat format = new AudioFormat(16000.0f, 16, 1, true, false);
+            try {
+                DataLine.Info info = new DataLine.Info(TargetDataLine.class, format);
+                TargetDataLine line = (TargetDataLine) AudioSystem.getLine(info);
+                line.open(format, 4096);
+                nativeVoiceConversationId = conversationId;
+                nativeVoiceStopRequested = false;
+                nativeVoiceLine = line;
+                line.start();
+                Thread recorder = new Thread(() -> captureNativeVoice(line, format, conversationId),
+                        "chatflow-native-voice-recorder");
+                recorder.setDaemon(true);
+                nativeVoiceThread = recorder;
+                recorder.start();
+            } catch (Exception error) {
+                nativeVoiceLine = null;
+                nativeVoiceConversationId = null;
+                throw new IllegalStateException("Microphone indisponible : " + error.getMessage(), error);
+            }
+        }
+
+        public void stopVoiceRecording() {
+            TargetDataLine line = nativeVoiceLine;
+            if (line == null) throw new IllegalStateException("Aucun enregistrement vocal en cours.");
+            nativeVoiceStopRequested = true;
+            line.stop();
+            line.close(); // unblocks the capture thread
+        }
+
+        private void captureNativeVoice(TargetDataLine line, AudioFormat format, String conversationId) {
+            ByteArrayOutputStream pcm = new ByteArrayOutputStream();
+            byte[] buffer = new byte[4096];
+            boolean tooLarge = false;
+            try {
+                while (!nativeVoiceStopRequested && !closed) {
+                    int count;
+                    try { count = line.read(buffer, 0, buffer.length); }
+                    catch (IllegalArgumentException stopped) { break; }
+                    if (count <= 0) break;
+                    if (pcm.size() + count > 12 * 1024 * 1024 - 44) { tooLarge = true; break; }
+                    pcm.write(buffer, 0, count);
+                }
+                byte[] raw = pcm.toByteArray();
+                if (tooLarge) throw new IllegalStateException("Message vocal trop volumineux (12 Mo maximum).");
+                if (raw.length < 1600) throw new IllegalStateException("Enregistrement vocal trop court ou vide.");
+                ByteArrayOutputStream wav = new ByteArrayOutputStream(raw.length + 44);
+                try (AudioInputStream audio = new AudioInputStream(new ByteArrayInputStream(raw),
+                        format, raw.length / format.getFrameSize())) {
+                    AudioSystem.write(audio, AudioFileFormat.Type.WAVE, wav);
+                }
+                String filename = "message-vocal-" + System.currentTimeMillis() + ".wav";
+                String base64 = Base64.getEncoder().encodeToString(wav.toByteArray());
+                onUi(() -> page.call("nativeVoiceRecordingSending"));
+                upload(conversationId, filename, "audio/wav", base64);
+            } catch (Exception error) {
+                onUi(() -> page.call("nativeVoiceRecordingFailed", "Échec du message vocal : " + transferError(error)));
+            } finally {
+                line.close();
+                if (nativeVoiceLine == line) nativeVoiceLine = null;
+                nativeVoiceThread = null;
+                nativeVoiceConversationId = null;
+            }
+        }
         public void ready() {
             initialize();
         }
