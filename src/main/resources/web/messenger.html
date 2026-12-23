@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' data: blob:; font-src 'self'; base-uri 'none'; form-action 'none'">
   <title>Messagerie · ChatFlow</title>
   <link rel="stylesheet" href="chatflow.css">
   <script src="messenger.js" defer></script>
@@ -67,8 +67,10 @@
           <div id="messages" class="flex flex-col gap-3"></div>
         </div>
         <form id="composer" class="flex h-[65px] shrink-0 items-center gap-2 border-t border-line bg-white px-3">
-          <input id="attachment" type="file" hidden accept=".png,.jpg,.jpeg,.gif,.webp,.pdf,.doc,.docx,.txt">
+          <input id="audio-attachment" type="file" hidden accept="audio/*,.webm,.ogg,.wav,.m4a">
+          <input id="attachment" type="file" hidden accept=".png,.jpg,.jpeg,.gif,.webp,.pdf,.doc,.docx,.txt,.webm,.ogg,.wav,.m4a">
           <button id="attach" class="h-[38px] w-[42px] shrink-0 rounded-lg border border-line text-lg" type="button" title="Joindre une image ou un fichier" aria-label="Joindre un fichier" disabled>＋</button>
+          <button id="voice-record" class="h-[38px] w-[42px] shrink-0 rounded-lg border border-line text-lg" type="button" title="Enregistrer un message vocal" aria-label="Enregistrer un message vocal" disabled>🎙</button>
           <input id="message" class="h-[38px] min-w-0 flex-1 rounded-lg border border-line bg-canvas px-3 text-[13px] placeholder:text-muted" aria-label="Écrire un message" placeholder="Écrire un message…" maxlength="4000" disabled>
           <button id="send" class="primary h-[38px] w-[103px] shrink-0 text-[13px]" type="submit" disabled>Envoyer&nbsp; ↗</button>
         </form>

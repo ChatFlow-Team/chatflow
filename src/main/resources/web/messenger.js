@@ -6,7 +6,9 @@ const search = byId('search');
 const message = byId('message');
 const send = byId('send');
 const attachment = byId('attachment');
+const audioAttachment = byId('audio-attachment');
 const attach = byId('attach');
+const voiceRecord = byId('voice-record');
 
 const drafts = new Map();
 const pending = new Set();
@@ -19,6 +21,10 @@ let selectedId;
 let conversations = [];
 let imageLightbox;
 let imageLightboxImage;
+let voiceRecorder = null;
+let voiceChunks = [];
+let voiceStream = null;
+let voiceRecording = false;
 
 // Conserver un seul contexte audio
 let audioContext = null;
@@ -28,7 +34,7 @@ const MAX_ATTACHMENT_SIZE = 12 * 1024 * 1024;
 
 const ALLOWED_EXTENSIONS = [
   'png', 'jpg', 'jpeg', 'gif', 'webp',
-  'pdf', 'doc', 'docx', 'txt'
+  'pdf', 'doc', 'docx', 'txt', 'webm', 'ogg', 'wav', 'm4a'
 ];
 
 // --------------------------------------------------
@@ -265,6 +271,7 @@ function startAttachmentUpload(item) {
   reader.onerror = () => {
     attachmentBusy = false;
     attach.disabled = !selectedId;
+      voiceRecord.disabled = !selectedId;
     showStatus('Impossible de lire ce fichier. Réessayez.', 'error', true);
   };
   reader.onload = () => {
@@ -273,6 +280,7 @@ function startAttachmentUpload(item) {
     if (separator < 0) {
       attachmentBusy = false;
       attach.disabled = !selectedId;
+      voiceRecord.disabled = !selectedId;
       showStatus('Format de fichier illisible.', 'error', true);
       return;
     }
@@ -280,6 +288,7 @@ function startAttachmentUpload(item) {
     if (!item.base64 || item.base64.length > 16777216) {
       attachmentBusy = false;
       attach.disabled = !selectedId;
+      voiceRecord.disabled = !selectedId;
       showStatus('Fichier trop volumineux (maximum 12 Mo).', 'error', true);
       return;
     }
@@ -296,6 +305,61 @@ function startAttachmentUpload(item) {
 function retryAttachment() {
   if (!failedAttachment || attachmentBusy) return;
   startAttachmentUpload(failedAttachment);
+}
+
+async function toggleVoiceRecording() {
+  if (voiceRecording) {
+    voiceRecorder?.stop();
+    voiceRecord.disabled = true;
+    voiceRecord.textContent = '…';
+    return;
+  }
+  if (!selectedId || attachmentBusy) return;
+  // JavaFX WebView versions without MediaRecorder can still send an audio recording
+  // created by the operating system or another recorder application.
+  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
+    audioAttachment.click();
+    return;
+  }
+  try {
+    voiceStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const preferred = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/webm', 'audio/ogg']
+      .find(type => MediaRecorder.isTypeSupported(type));
+    voiceRecorder = new MediaRecorder(voiceStream, preferred ? { mimeType: preferred } : undefined);
+    voiceChunks = [];
+    voiceRecorder.ondataavailable = event => { if (event.data?.size) voiceChunks.push(event.data); };
+    voiceRecorder.onerror = () => {
+      showStatus('Erreur pendant l’enregistrement vocal.', 'error');
+      voiceRecording = false;
+      voiceRecord.textContent = '🎙';
+      voiceRecord.disabled = !selectedId;
+      voiceStream?.getTracks().forEach(track => track.stop());
+      voiceStream = null;
+    };
+    voiceRecorder.onstop = () => {
+      const blob = new Blob(voiceChunks, { type: voiceRecorder.mimeType || 'audio/webm' });
+      voiceStream?.getTracks().forEach(track => track.stop());
+      voiceStream = null;
+      voiceRecording = false;
+      voiceRecord.textContent = '🎙';
+      voiceRecord.title = 'Enregistrer un message vocal';
+      voiceRecord.disabled = !selectedId;
+      if (!blob.size) { showStatus('Enregistrement vocal vide.', 'error'); return; }
+      if (blob.size > 12 * 1024 * 1024) { showStatus('Message vocal trop volumineux (12 Mo maximum).', 'error'); return; }
+      const extension = blob.type.includes('ogg') ? 'ogg' : blob.type.includes('mp4') ? 'm4a' : 'webm';
+      startAttachmentUpload({
+        conversationId: String(selectedId),
+        file: new File([blob], 'message-vocal-' + Date.now() + '.' + extension, { type: blob.type })
+      });
+    };
+    voiceRecorder.start();
+    voiceRecording = true;
+    voiceRecord.textContent = '■';
+    voiceRecord.title = 'Arrêter et envoyer le message vocal';
+    showStatus('Enregistrement en cours… Appuyez de nouveau pour envoyer.', 'info');
+  } catch (error) {
+    showStatus('Accès au microphone refusé ou indisponible.', 'error');
+  }
 }
 
 function dateKey(date) {
@@ -489,6 +553,7 @@ function selectConversation(id, name, username, status) {
     message.value = drafts.get(id) || '';
     message.disabled = false;
     attach.disabled = attachmentBusy;
+    voiceRecord.disabled = attachmentBusy;
     send.disabled = pending.has(id);
 
     byId('messages').replaceChildren(
@@ -602,6 +667,7 @@ function showMessages(id, payload) {
       bubble.append(element('p', 'whitespace-pre-wrap', callLabel(entry.call, mine)));
     } else if (entry.attachment) {
       const file = entry.attachment;
+      const isAudio = String(file.contentType || '').startsWith('audio/');
       const isImage = String(file.contentType || '').startsWith('image/')
         && Number(file.byteSize || 0) <= 4 * 1024 * 1024;
 
@@ -612,7 +678,15 @@ function showMessages(id, payload) {
       download.append(downloadIcon());
       download.addEventListener('click', () => window.chatflow.downloadAttachment(String(file.id), file.filename));
 
-      if (isImage) {
+      if (isAudio) {
+        const player = element('audio', 'w-full');
+        player.controls = true;
+        player.preload = 'none';
+        player.dataset.attachmentId = String(file.id);
+        player.setAttribute('aria-label', 'Message vocal');
+        bubble.append(player);
+        window.chatflow.previewAttachment(String(file.id));
+      } else if (isImage) {
         const frame = element('div', 'message-image-frame');
         const previewButton = element('button', 'message-image-button');
         previewButton.type = 'button';
@@ -817,6 +891,24 @@ window.chatflowReady = function () {
     attachment.click();
   });
 
+  // Audio file fallback for embedded WebViews without MediaRecorder.
+  audioAttachment.addEventListener('change', () => {
+    const file = audioAttachment.files && audioAttachment.files[0];
+    if (!file || attachmentBusy || !selectedId) return;
+    if (!file.type.startsWith('audio/') && !/\.(webm|ogg|wav|m4a)$/i.test(file.name)) {
+      showStatus('Choisissez un fichier audio.', 'error');
+      audioAttachment.value = '';
+      return;
+    }
+    if (!file.size || file.size > MAX_ATTACHMENT_SIZE) {
+      showStatus('Le fichier audio doit faire moins de 12 Mo.', 'error');
+      audioAttachment.value = '';
+      return;
+    }
+    startAttachmentUpload({ file, conversationId: String(selectedId) });
+    audioAttachment.value = '';
+  });
+
   // Sélection et validation d'un fichier
   attachment.addEventListener('change', () => {
     const file = attachment.files && attachment.files[0];
@@ -850,7 +942,7 @@ window.chatflowReady = function () {
     // Vérifier le format du fichier
     if (!isAllowedFile(file)) {
       showStatus(
-          'Format non autorisé. Formats acceptés : PNG, JPG, JPEG, GIF, WEBP, PDF, DOC, DOCX et TXT.',
+          'Format non autorisé. Formats acceptés : images, PDF, DOC, DOCX, TXT et audio WEBM/OGG/WAV/M4A.',
           'error'
       );
 
@@ -867,6 +959,7 @@ window.chatflowReady = function () {
 
     startAttachmentUpload(failedAttachment);
   });
+  voiceRecord.addEventListener('click', toggleVoiceRecording);
   byId('audio-call').addEventListener('click', () => window.chatflow.startCall('AUDIO'));
   byId('video-call').addEventListener('click', () => window.chatflow.startCall('VIDEO'));
   byId('group-audio-call').addEventListener('click', () => window.chatflow.startGroupCall('AUDIO'));
@@ -908,6 +1001,11 @@ window.incomingCall = function (callId, label, name) {
 
 window.callState = function (state) {
   showStatus('Appel : ' + String(state).toLowerCase() + '.', 'info');
+};
+
+window.showAudioAttachment = function (blobId, mime, base64) {
+  const player = document.querySelector('audio[data-attachment-id="' + CSS.escape(String(blobId)) + '"]');
+  if (player && base64) player.src = 'data:' + mime + ';base64,' + base64;
 };
 
 window.showAttachmentPreview = function (id, mime, base64) {
@@ -970,6 +1068,7 @@ function attachmentFinished(message, successful = false) {
   attachmentBusy = false;
 
   attach.disabled = !selectedId;
+  voiceRecord.disabled = !selectedId;
 
   if (successful) {
     // Envoi réussi

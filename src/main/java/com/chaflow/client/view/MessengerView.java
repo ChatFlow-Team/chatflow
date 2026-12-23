@@ -535,9 +535,11 @@ public final class MessengerView {
                             "application/octet-stream"
                     );
 
-                    if (!mime.startsWith("image/")) return;
+                    if (!mime.startsWith("image/") && !mime.startsWith("audio/")) return;
                     String data = Objects.toString(result.get("data"), "");
-                    onUi(() -> page.call("showAttachmentPreview", blobId, mime, data));
+                    onUi(() -> page.call(
+                            mime.startsWith("audio/") ? "showAudioAttachment" : "showAttachmentPreview",
+                            blobId, mime, data));
                 } catch (Exception error) {
                     onUi(() -> status("Aperçu indisponible : " + transferError(error)));
                 }

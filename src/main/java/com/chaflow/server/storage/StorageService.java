@@ -21,7 +21,7 @@ import com.chaflow.server.dao.PieceJointeDAO;
 public final class StorageService {
     public static final long MAX_FILE_SIZE = 12L * 1024 * 1024;
     private static final Set<String> ALLOWED_EXTENSIONS = Set.of(
-            "png", "jpg", "jpeg", "gif", "webp", "pdf", "doc", "docx", "txt"
+            "png", "jpg", "jpeg", "gif", "webp", "pdf", "doc", "docx", "txt", "webm", "ogg", "wav", "m4a"
     );
     private final PieceJointeDAO pieceJointeDAO = new PieceJointeDAO();
     private final DataSource dataSource;
@@ -83,7 +83,7 @@ public final class StorageService {
                 );
                 long messageId;
                 String sentAt;
-                String messageType = detectedMime.startsWith("image/") ? "IMAGE" : "FICHIER";
+                String messageType = detectedMime.startsWith("image/") ? "IMAGE" : detectedMime.startsWith("audio/") ? "AUDIO" : "FICHIER";
                 try (PreparedStatement p = c.prepareStatement("""
                     INSERT INTO chatflow.message(id_conversation,id_expediteur,contenu,type_message)
                     VALUES(?,?,?,?) RETURNING id_message,envoye_le
@@ -179,6 +179,10 @@ public final class StorageService {
             case "doc" -> starts(b, 0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1);
             case "docx" -> isDocxPackage(b);
             case "txt" -> isUtf8Text(b);
+            case "webm" -> starts(b, 0x1a, 0x45, 0xdf, 0xa3);
+            case "ogg" -> ascii(b, "OggS");
+            case "wav" -> b.length >= 12 && ascii(b, "RIFF") && asciiAt(b, 8, "WAVE");
+            case "m4a" -> b.length >= 12 && asciiAt(b, 4, "ftyp");
             default -> false;
         };
         if (!valid) throw new IllegalArgumentException("Le contenu du fichier est invalide pour l’extension ." + ext + ".");
@@ -191,6 +195,10 @@ public final class StorageService {
             case "doc" -> "application/msword";
             case "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
             case "txt" -> "text/plain";
+            case "webm" -> "audio/webm";
+            case "ogg" -> "audio/ogg";
+            case "wav" -> "audio/wav";
+            case "m4a" -> "audio/mp4";
             default -> "application/octet-stream";
         };
     }
@@ -203,6 +211,10 @@ public final class StorageService {
             case "docx" -> supplied.equals("application/vnd.openxmlformats-officedocument.wordprocessingml.document")
                     || supplied.equals("application/zip") || supplied.equals("application/octet-stream");
             case "txt" -> supplied.equals("text/plain");
+            case "webm" -> supplied.equals("audio/webm") || supplied.equals("audio/webm;codecs=opus");
+            case "ogg" -> supplied.equals("audio/ogg") || supplied.equals("audio/ogg;codecs=opus");
+            case "wav" -> supplied.equals("audio/wav") || supplied.equals("audio/x-wav");
+            case "m4a" -> supplied.equals("audio/mp4") || supplied.equals("audio/x-m4a");
             default -> false;
         };
     }
