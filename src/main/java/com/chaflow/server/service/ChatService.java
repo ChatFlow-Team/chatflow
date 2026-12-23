@@ -44,6 +44,18 @@ public final class ChatService {
             throw new IllegalArgumentException("Message must contain 1–4000 characters.");
         return repository.sendMessage(me,conversation,content);
     }
+    public Map<String,Object> createGroup(long owner,String name,List<Long> members)throws SQLException {
+        if (name == null || name.trim().isEmpty() || name.trim().length() > 80) throw new IllegalArgumentException("Le nom du groupe doit contenir de 1 à 80 caractères.");
+        return repository.createGroup(owner,name.trim(),members);
+    }
+    public Map<String,Object> addGroupMember(long actor,long conversation,long target)throws SQLException {
+        if (conversation <= 0 || target <= 0) throw new IllegalArgumentException("Groupe ou participant invalide.");
+        return repository.addGroupMember(actor,conversation,target);
+    }
+    public List<Map<String,Object>> groupMembers(long actor,long conversation)throws SQLException {
+        if (conversation <= 0) throw new IllegalArgumentException("Groupe invalide.");
+        return repository.groupMembers(actor,conversation);
+    }
     public List<Long> activeParticipantIds(long me,long conversation)throws SQLException {
         if(conversation<=0) throw new IllegalArgumentException("Invalid conversation.");
         return repository.activeParticipantIds(me,conversation);

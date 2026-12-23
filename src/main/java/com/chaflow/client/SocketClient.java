@@ -81,6 +81,19 @@ public final class SocketClient implements AutoCloseable {
         return list("CONVERSATIONS", token);
     }
 
+    public Map<String,Object> createGroup(String token, String name, List<Long> memberIds) throws IOException {
+        String ids = memberIds == null ? "" : String.join(",", memberIds.stream().map(String::valueOf).toList());
+        return object("GROUP_CREATE", token, name, ids);
+    }
+
+    public Map<String,Object> addGroupMember(String token, long conversationId, long userId) throws IOException {
+        return object("GROUP_ADD_MEMBER", token, Long.toString(conversationId), Long.toString(userId));
+    }
+
+    public List<Map<String,Object>> groupMembers(String token, long conversationId) throws IOException {
+        return list("GROUP_MEMBERS", token, Long.toString(conversationId));
+    }
+
     public List<Map<String, Object>> messages(String token, long conversation) throws IOException {
         return list("MESSAGES", token, Long.toString(conversation));
     }

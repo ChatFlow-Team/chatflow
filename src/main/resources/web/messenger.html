@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' data: blob:; font-src 'self'; base-uri 'none'; form-action 'none'">
   <title>Messagerie · ChatFlow</title>
   <link rel="stylesheet" href="chatflow.css">
   <script src="messenger.js" defer></script>
@@ -25,7 +25,7 @@
     <p id="live-status" class="auth-alert" role="alert" hidden></p>
     <div class="flex min-h-0 flex-1">
       <aside class="messenger-sidebar" aria-label="Conversations">
-        <h1 class="text-[22px] font-bold leading-tight">Conversations</h1>
+        <div class="flex items-center justify-between gap-2"><h1 class="text-[22px] font-bold leading-tight">Conversations</h1><button id="new-group" class="secondary !h-9 !px-3 !text-xs" type="button">＋ Groupe</button></div>
         <form id="search-form" role="search" class="flex h-10 shrink-0 items-center gap-2 rounded-lg bg-canvas px-3">
           <button class="text-lg font-semibold text-action" type="submit" aria-label="Rechercher">⌕</button>
           <input id="search" class="w-full min-w-0 bg-transparent text-[13px] placeholder:text-muted" type="search" aria-label="Rechercher un contact" placeholder="Rechercher un contact">
@@ -57,6 +57,7 @@
             <p id="contact-detail" class="truncate text-[11px] text-muted"></p>
           </div>
           <div class="call-actions">
+            <button id="manage-group" type="button" title="Ajouter des membres au groupe" hidden disabled>＋</button>
             <button id="audio-call" type="button" title="Appel audio" aria-label="Appel audio" disabled>☎</button>
             <button id="video-call" type="button" title="Appel vidéo privé" aria-label="Appel vidéo privé" disabled>▣</button>
             <button id="group-audio-call" type="button" title="Appel audio de groupe" aria-label="Appel audio de groupe" hidden disabled>👥☎</button>
@@ -67,14 +68,34 @@
           <div id="messages" class="flex flex-col gap-3"></div>
         </div>
         <form id="composer" class="flex h-[65px] shrink-0 items-center gap-2 border-t border-line bg-white px-3">
-          <input id="attachment" type="file" hidden accept=".png,.jpg,.jpeg,.gif,.webp,.pdf,.doc,.docx,.txt">
+          <input id="video-attachment" type="file" hidden accept="video/*,.mp4,.webm,.mov">
+          <input id="attachment" type="file" hidden accept=".png,.jpg,.jpeg,.gif,.webp,.pdf,.doc,.docx,.txt,.webm,.ogg,.wav,.m4a,.mp4,.mov">
           <button id="attach" class="h-[38px] w-[42px] shrink-0 rounded-lg border border-line text-lg" type="button" title="Joindre une image ou un fichier" aria-label="Joindre un fichier" disabled>＋</button>
+          <button id="voice-record" class="h-[38px] w-[42px] shrink-0 rounded-lg border border-line text-lg" type="button" title="Enregistrer un message vocal" aria-label="Enregistrer un message vocal" disabled>🎙</button>
+          <button id="video-record" class="h-[38px] w-[42px] shrink-0 rounded-lg border border-line text-lg" type="button" title="Enregistrer un message vidéo" aria-label="Enregistrer un message vidéo" disabled>▣</button>
           <input id="message" class="h-[38px] min-w-0 flex-1 rounded-lg border border-line bg-canvas px-3 text-[13px] placeholder:text-muted" aria-label="Écrire un message" placeholder="Écrire un message…" maxlength="4000" disabled>
           <button id="send" class="primary h-[38px] w-[103px] shrink-0 text-[13px]" type="submit" disabled>Envoyer&nbsp; ↗</button>
         </form>
       </section>
     </div>
   </main>
+  <dialog id="create-group-dialog" class="group-dialog">
+    <form id="create-group-form" method="dialog">
+      <div class="flex items-center justify-between"><h2 class="text-lg font-bold">Créer un groupe</h2><button id="close-create-group" type="button" aria-label="Fermer">×</button></div>
+      <label class="auth-field mt-4">Nom du groupe<input id="group-name" class="auth-input" maxlength="80" required placeholder="Ex. Famille, Projet…"></label>
+      <fieldset class="auth-field mt-3"><legend>Choisir les contacts à ajouter</legend><div id="group-contact-options" class="max-h-56 overflow-y-auto rounded-lg border border-line p-2"><p class="text-xs text-muted">Chargement des contacts…</p></div></fieldset>
+      <p class="mt-2 text-xs text-muted">Sélectionnez les contacts déjà présents dans votre liste ChatFlow. Maximum 9 membres, vous compris.</p>
+      <div class="mt-4 flex justify-end gap-2"><button id="cancel-create-group" class="secondary" type="button">Annuler</button><button class="primary" type="submit">Créer le groupe</button></div>
+    </form>
+  </dialog>
+  <dialog id="add-group-member-dialog" class="group-dialog">
+    <form id="add-group-member-form" method="dialog">
+      <div class="flex items-center justify-between"><h2 class="text-lg font-bold">Ajouter un membre</h2><button id="close-add-group-member" type="button" aria-label="Fermer">×</button></div>
+      <label class="auth-field mt-4">Numéro de téléphone<input id="new-member-phone" class="auth-input" required placeholder="+212600000000"></label>
+      <p class="mt-2 text-xs text-muted">Le numéro doit correspondre à un compte ChatFlow existant. Seuls les administrateurs peuvent ajouter des membres.</p>
+      <div class="mt-4 flex justify-end gap-2"><button id="cancel-add-group-member" class="secondary" type="button">Annuler</button><button class="primary" type="submit">Ajouter</button></div>
+    </form>
+  </dialog>
   <section id="incoming-call" class="incoming-call" hidden role="dialog" aria-modal="true" aria-labelledby="incoming-title" aria-describedby="incoming-description">
     <div class="incoming-card">
       <span id="incoming-avatar" class="incoming-orb" aria-hidden="true">☎</span>

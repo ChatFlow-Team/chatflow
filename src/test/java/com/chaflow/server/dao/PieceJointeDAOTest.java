@@ -177,6 +177,23 @@ class PieceJointeDAOTest {
         assertThrows(IllegalArgumentException.class, () -> service.download(3, blobId));
     }
 
+    @Test void uploadsAndDownloadsVideoMessagesAndKeepsWebmVoiceNotesAsAudio() throws Exception {
+        StorageService service = new StorageService(dataSource, storage);
+        byte[] mp4 = new byte[]{0,0,0,24,'f','t','y','p','i','s','o','m',0,0,0,0};
+        Map<String,Object> video = service.upload(1, 1, "clip.mp4", "video/mp4", mp4);
+        Map<?,?> videoAttachment = (Map<?,?>) video.get("attachment");
+        assertEquals("VIDEO", video.get("type"));
+        assertEquals("video/mp4", videoAttachment.get("contentType"));
+        Map<String,Object> downloaded = service.download(2, ((Number) videoAttachment.get("id")).longValue());
+        assertEquals("video/mp4", downloaded.get("contentType"));
+        assertArrayEquals(mp4, Base64.getDecoder().decode((String) downloaded.get("data")));
+
+        byte[] webm = new byte[]{0x1a,0x45,(byte)0xdf,(byte)0xa3,0,0,0,0};
+        Map<String,Object> voice = service.upload(1, 1, "voice.webm", "audio/webm", webm);
+        assertEquals("AUDIO", voice.get("type"));
+        assertEquals("audio/webm", ((Map<?,?>) voice.get("attachment")).get("contentType"));
+    }
+
     @Test void rollbackFailureDoesNotHideOriginalSqlError() throws Exception {
         DataSource failingRollback = (DataSource) Proxy.newProxyInstance(
                 DataSource.class.getClassLoader(), new Class<?>[]{DataSource.class}, (proxy, method, args) -> {

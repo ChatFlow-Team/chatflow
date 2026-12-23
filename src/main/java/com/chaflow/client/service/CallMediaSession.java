@@ -20,6 +20,8 @@ public final class CallMediaSession implements AutoCloseable {
     private final VideoView remoteVideo = new VideoView();
     private final VideoView localPreview = new VideoView();
     private final Consumer<String> signalSender;
+    private final Object microphoneTrack;
+    private final Object cameraTrack;
     private volatile boolean closed;
     private Subscription statistics;
     private static final System.Logger LOG = System.getLogger("com.chaflow.calls.media");
@@ -52,15 +54,20 @@ public final class CallMediaSession implements AutoCloseable {
 
         peer.onError(error -> LOG.log(System.Logger.Level.WARNING, "media={0} peer error={1}",
                 diagnosticId, error.getClass().getSimpleName()));
-        peer.addTrack(rtc.media().microphone());
+        var microphone = rtc.media().microphone();
+        microphoneTrack = microphone;
+        peer.addTrack(microphone);
         if (video) {
             var camera = rtc.media().camera();
+            cameraTrack = camera;
             camera.onFrame(frame -> {
                 if (localFrames.incrementAndGet() == 1) log("first local video frame");
                 localPreview.accept(frame);
             });
             peer.addTrack(camera);
             log("local video track submitted");
+        } else {
+            cameraTrack = null;
         }
 
         peer.onTrack(track -> {
@@ -93,6 +100,23 @@ public final class CallMediaSession implements AutoCloseable {
 
     public VideoView remoteVideo() { return remoteVideo; }
     public VideoView localPreview() { return localPreview; }
+
+    /** Enables/disables the local microphone without renegotiating the peer connection. */
+    public void setMicrophoneEnabled(boolean enabled) { setTrackEnabled(microphoneTrack, enabled); }
+
+    /** Enables/disables the local camera; audio-only sessions have no camera track. */
+    public void setCameraEnabled(boolean enabled) {
+        if (cameraTrack == null) throw new IllegalStateException("Cette session ne contient pas de caméra.");
+        setTrackEnabled(cameraTrack, enabled);
+    }
+
+    private static void setTrackEnabled(Object track, boolean enabled) {
+        try {
+            track.getClass().getMethod("setEnabled", boolean.class).invoke(track, enabled);
+        } catch (ReflectiveOperationException error) {
+            throw new IllegalStateException("Le moteur WebRTC ne permet pas de modifier l’état de cette piste.", error);
+        }
+    }
 
     /** Accepts only the JSON signaling messages emitted by webrtc-java. */
     public void receive(String payload) {

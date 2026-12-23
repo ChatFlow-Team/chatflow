@@ -21,7 +21,7 @@ import com.chaflow.server.dao.PieceJointeDAO;
 public final class StorageService {
     public static final long MAX_FILE_SIZE = 12L * 1024 * 1024;
     private static final Set<String> ALLOWED_EXTENSIONS = Set.of(
-            "png", "jpg", "jpeg", "gif", "webp", "pdf", "doc", "docx", "txt"
+            "png", "jpg", "jpeg", "gif", "webp", "pdf", "doc", "docx", "txt", "webm", "ogg", "wav", "m4a", "mp4", "mov"
     );
     private final PieceJointeDAO pieceJointeDAO = new PieceJointeDAO();
     private final DataSource dataSource;
@@ -52,6 +52,9 @@ public final class StorageService {
 
         String detectedMime = detectMime(extension, bytes);
         String suppliedMime = contentType == null ? "" : contentType.toLowerCase(Locale.ROOT).trim();
+        // WebM is a container for both voice notes and video messages. Preserve the
+        // authenticated sender's declared media class after validating the EBML signature.
+        if ("webm".equals(extension) && suppliedMime.startsWith("audio/")) detectedMime = "audio/webm";
         if (!suppliedMime.isEmpty() && !suppliedMime.equals("application/octet-stream")
                 && !mimeCompatible(extension, suppliedMime, detectedMime)) {
             throw new IllegalArgumentException("Le contenu du fichier ne correspond pas à son type déclaré.");
@@ -83,7 +86,7 @@ public final class StorageService {
                 );
                 long messageId;
                 String sentAt;
-                String messageType = detectedMime.startsWith("image/") ? "IMAGE" : "FICHIER";
+                String messageType = detectedMime.startsWith("image/") ? "IMAGE" : detectedMime.startsWith("audio/") ? "AUDIO" : detectedMime.startsWith("video/") ? "VIDEO" : "FICHIER";
                 try (PreparedStatement p = c.prepareStatement("""
                     INSERT INTO chatflow.message(id_conversation,id_expediteur,contenu,type_message)
                     VALUES(?,?,?,?) RETURNING id_message,envoye_le
@@ -179,6 +182,10 @@ public final class StorageService {
             case "doc" -> starts(b, 0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1);
             case "docx" -> isDocxPackage(b);
             case "txt" -> isUtf8Text(b);
+            case "webm" -> starts(b, 0x1a, 0x45, 0xdf, 0xa3);
+            case "ogg" -> ascii(b, "OggS");
+            case "wav" -> b.length >= 12 && ascii(b, "RIFF") && asciiAt(b, 8, "WAVE");
+            case "m4a", "mp4", "mov" -> b.length >= 12 && asciiAt(b, 4, "ftyp");
             default -> false;
         };
         if (!valid) throw new IllegalArgumentException("Le contenu du fichier est invalide pour l’extension ." + ext + ".");
@@ -191,6 +198,12 @@ public final class StorageService {
             case "doc" -> "application/msword";
             case "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
             case "txt" -> "text/plain";
+            case "webm" -> "video/webm";
+            case "ogg" -> "audio/ogg";
+            case "wav" -> "audio/wav";
+            case "m4a" -> "audio/mp4";
+            case "mp4" -> "video/mp4";
+            case "mov" -> "video/quicktime";
             default -> "application/octet-stream";
         };
     }
@@ -203,6 +216,12 @@ public final class StorageService {
             case "docx" -> supplied.equals("application/vnd.openxmlformats-officedocument.wordprocessingml.document")
                     || supplied.equals("application/zip") || supplied.equals("application/octet-stream");
             case "txt" -> supplied.equals("text/plain");
+            case "webm" -> supplied.equals("audio/webm") || supplied.equals("audio/webm;codecs=opus") || supplied.startsWith("video/webm");
+            case "ogg" -> supplied.equals("audio/ogg") || supplied.equals("audio/ogg;codecs=opus");
+            case "wav" -> supplied.equals("audio/wav") || supplied.equals("audio/x-wav");
+            case "m4a" -> supplied.equals("audio/mp4") || supplied.equals("audio/x-m4a");
+            case "mp4" -> supplied.equals("video/mp4");
+            case "mov" -> supplied.equals("video/quicktime") || supplied.equals("video/mov");
             default -> false;
         };
     }

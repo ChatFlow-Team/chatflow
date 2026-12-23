@@ -113,7 +113,7 @@ public final class ChatDAO {
           SELECT c.id_conversation,c.nature,c.derniere_activite,
                  CASE WHEN c.nature='GROUPE' THEN NULL ELSE u.id_utilisateur END AS other_id,
                  CASE WHEN c.nature='GROUPE' THEN NULL ELSE u.pseudo END AS pseudo,
-                 CASE WHEN c.nature='GROUPE' THEN 'Groupe ' || c.id_conversation ELSE u.nom_affiche END AS nom_affiche,
+                 CASE WHEN c.nature='GROUPE' THEN COALESCE(c.group_name, 'Groupe ' || c.id_conversation) ELSE u.nom_affiche END AS nom_affiche,
                  CASE WHEN c.nature='GROUPE' THEN NULL ELSE u.numero_telephone END AS numero_telephone,
                  CASE WHEN c.nature='GROUPE' THEN 'GROUPE' ELSE u.statut END AS statut,
                  (SELECT m.contenu FROM chatflow.message m WHERE m.id_conversation=c.id_conversation AND m.supprime_le IS NULL ORDER BY m.envoye_le DESC,m.id_message DESC LIMIT 1) AS last_message,
@@ -127,6 +127,85 @@ public final class ChatDAO {
           """;
         List<Map<String,Object>> out=new ArrayList<>();try(Connection c=dataSource.getConnection();PreparedStatement p=c.prepareStatement(sql)){p.setLong(1,me);p.setLong(2,me);p.setLong(3,me);try(ResultSet r=p.executeQuery()){while(r.next()){Map<String,Object> m=new LinkedHashMap<>();m.put("id",r.getLong("id_conversation"));m.put("nature",r.getString("nature"));m.put("lastActivity",r.getTimestamp("derniere_activite").toInstant().toString());m.put("otherId",r.getObject("other_id")==null?null:r.getLong("other_id"));m.put("username",r.getString("pseudo"));m.put("displayName",r.getString("nom_affiche"));m.put("phone",r.getString("numero_telephone"));m.put("status",r.getString("statut"));m.put("lastMessage",r.getString("last_message"));m.put("unreadCount",r.getLong("unread_count"));out.add(m);}}}return out;
     }
+    public Map<String,Object> createGroup(long owner, String name, List<Long> memberIds) throws SQLException {
+        String groupName = name == null ? "" : name.trim();
+        if (groupName.isEmpty() || groupName.length() > 80) throw new IllegalArgumentException("Le nom du groupe doit contenir de 1 à 80 caractères.");
+        LinkedHashSet<Long> members = new LinkedHashSet<>(memberIds == null ? List.of() : memberIds);
+        members.remove(owner);
+        if (members.isEmpty()) throw new IllegalArgumentException("Ajoutez au moins un autre membre pour créer un groupe.");
+        if (members.size() > 9) throw new IllegalArgumentException("Un groupe peut contenir au maximum 10 personnes, vous compris.");
+        if (members.stream().anyMatch(id -> id == null || id <= 0)) throw new IllegalArgumentException("Identifiant de participant invalide.");
+        try (Connection c = dataSource.getConnection()) {
+            c.setAutoCommit(false);
+            try {
+                long conversationId;
+                try (PreparedStatement p = c.prepareStatement("INSERT INTO chatflow.conversation(nature,group_name) VALUES('GROUPE',?) RETURNING id_conversation")) {
+                    p.setString(1, groupName);
+                    try (ResultSet r = p.executeQuery()) { r.next(); conversationId = r.getLong(1); }
+                }
+                try (PreparedStatement p = c.prepareStatement("INSERT INTO chatflow.participant(id_utilisateur,id_conversation,role) VALUES(?,?,'ADMIN')")) {
+                    p.setLong(1, owner); p.setLong(2, conversationId); p.executeUpdate();
+                }
+                try (PreparedStatement p = c.prepareStatement("INSERT INTO chatflow.participant(id_utilisateur,id_conversation,role) VALUES(?,?,'MEMBRE')")) {
+                    for (long member : members) { p.setLong(1, member); p.setLong(2, conversationId); p.addBatch(); }
+                    p.executeBatch();
+                }
+                c.commit();
+                return Map.of("id", conversationId, "conversationId", conversationId, "nature", "GROUPE", "displayName", groupName);
+            } catch (Exception error) {
+                c.rollback();
+                if (error instanceof SQLException sql) throw sql;
+                if (error instanceof RuntimeException runtime) throw runtime;
+                throw new SQLException(error);
+            }
+        }
+    }
+
+    public Map<String,Object> addGroupMember(long actor, long conversation, long target) throws SQLException {
+        if (target <= 0 || actor == target) throw new IllegalArgumentException("Participant invalide.");
+        try (Connection c = dataSource.getConnection()) {
+            c.setAutoCommit(false);
+            try {
+                try (PreparedStatement p = c.prepareStatement("SELECT 1 FROM chatflow.conversation c JOIN chatflow.participant p ON p.id_conversation=c.id_conversation WHERE c.id_conversation=? AND c.nature='GROUPE' AND p.id_utilisateur=? AND p.role='ADMIN' AND p.date_sortie IS NULL FOR UPDATE")) {
+                    p.setLong(1, conversation); p.setLong(2, actor);
+                    try (ResultSet r = p.executeQuery()) { if (!r.next()) throw new IllegalArgumentException("Seul un administrateur du groupe peut ajouter des membres."); }
+                }
+                try (PreparedStatement p = c.prepareStatement("INSERT INTO chatflow.participant(id_utilisateur,id_conversation,role) VALUES(?,?,'MEMBRE') ON CONFLICT(id_utilisateur,id_conversation) DO UPDATE SET date_sortie=NULL")) {
+                    p.setLong(1, target); p.setLong(2, conversation); p.executeUpdate();
+                }
+                Map<String,Object> member;
+                try (PreparedStatement p = c.prepareStatement("SELECT id_utilisateur,pseudo,nom_affiche,numero_telephone,statut FROM chatflow.utilisateur WHERE id_utilisateur=?")) {
+                    p.setLong(1, target);
+                    try (ResultSet r = p.executeQuery()) {
+                        if (!r.next()) throw new IllegalArgumentException("Utilisateur introuvable.");
+                        member = new LinkedHashMap<>(); member.put("id", r.getLong(1)); member.put("username", r.getString(2));
+                        member.put("displayName", r.getString(3)); member.put("phone", r.getString(4)); member.put("status", r.getString(5));
+                    }
+                }
+                c.commit(); return member;
+            } catch (Exception error) {
+                c.rollback();
+                if (error instanceof SQLException sql) throw sql;
+                if (error instanceof RuntimeException runtime) throw runtime;
+                throw new SQLException(error);
+            }
+        }
+    }
+
+    public List<Map<String,Object>> groupMembers(long actor, long conversation) throws SQLException {
+        requireMember(actor, conversation);
+        String sql = "SELECT u.id_utilisateur,u.pseudo,u.nom_affiche,u.numero_telephone,u.statut,p.role FROM chatflow.conversation c JOIN chatflow.participant p ON p.id_conversation=c.id_conversation AND p.date_sortie IS NULL JOIN chatflow.utilisateur u ON u.id_utilisateur=p.id_utilisateur WHERE c.id_conversation=? AND c.nature='GROUPE' ORDER BY CASE p.role WHEN 'ADMIN' THEN 0 ELSE 1 END,u.nom_affiche";
+        List<Map<String,Object>> out = new ArrayList<>();
+        try (Connection c=dataSource.getConnection(); PreparedStatement p=c.prepareStatement(sql)) {
+            p.setLong(1, conversation);
+            try (ResultSet r=p.executeQuery()) { while (r.next()) {
+                Map<String,Object> m = new LinkedHashMap<>(); m.put("id",r.getLong(1)); m.put("username",r.getString(2));
+                m.put("displayName",r.getString(3)); m.put("phone",r.getString(4)); m.put("status",r.getString(5)); m.put("role",r.getString(6)); out.add(m);
+            }}
+        }
+        return out;
+    }
+
     /** Adds the finished calls of a private conversation to its messages, oldest first. */
     private void addCallHistory(long conversation,List<Map<String,Object>> out)throws SQLException{
         String sql="""
