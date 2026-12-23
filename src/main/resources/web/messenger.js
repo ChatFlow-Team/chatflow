@@ -345,16 +345,20 @@ function retryAttachment() {
 
 async function toggleVoiceRecording() {
   if (voiceRecording) {
-    voiceRecorder?.stop();
     voiceRecord.disabled = true;
     voiceRecord.textContent = '…';
+    if (voiceRecorder) voiceRecorder.stop();
+    else {
+      try { window.chatflow.stopVoiceRecording(); }
+      catch (error) { window.nativeVoiceRecordingFailed('Impossible d’arrêter l’enregistrement : ' + (error?.message || error)); }
+    }
     return;
   }
   if (!selectedId || attachmentBusy) return;
   // JavaFX WebView versions without MediaRecorder can still send an audio recording
   // created by the operating system or another recorder application.
   if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
-    showStatus('L’enregistrement audio direct n’est pas pris en charge par cette version du moteur WebView. Aucun fichier ne sera demandé.', 'error');
+    beginNativeVoiceRecording();
     return;
   }
   try {
@@ -394,7 +398,24 @@ async function toggleVoiceRecording() {
     voiceRecord.title = 'Arrêter et envoyer le message vocal';
     showStatus('Enregistrement en cours… Appuyez de nouveau pour envoyer.', 'info');
   } catch (error) {
-    showStatus('Accès au microphone refusé ou indisponible.', 'error');
+    console.warn('WebView microphone API unavailable; switching to native recorder.', error);
+    beginNativeVoiceRecording();
+  }
+}
+
+function beginNativeVoiceRecording() {
+  if (!selectedId || attachmentBusy) return;
+  try {
+    window.chatflow.startVoiceRecording(String(selectedId));
+    voiceRecording = true;
+    voiceRecord.textContent = '■';
+    voiceRecord.title = 'Arrêter et envoyer le message vocal';
+    showStatus('Enregistrement vocal en cours… Appuyez de nouveau pour envoyer.', 'info');
+  } catch (error) {
+    voiceRecording = false;
+    voiceRecord.textContent = '🎙';
+    voiceRecord.disabled = !selectedId;
+    showStatus('Impossible de démarrer le microphone : ' + (error?.message || error), 'error');
   }
 }
 
@@ -761,7 +782,14 @@ function showMessages(id, payload) {
       download.setAttribute('aria-label', 'Télécharger ' + file.filename);
       download.title = 'Télécharger ' + file.filename;
       download.append(downloadIcon());
-      download.addEventListener('click', () => window.chatflow.downloadAttachment(String(file.id), file.filename));
+      download.dataset.downloadId = String(file.id);
+      download.addEventListener('click', () => {
+        const blobId = String(file.id);
+        if (downloading.has(blobId)) return;
+        downloading.add(blobId);
+        download.disabled = true;
+        window.chatflow.downloadAttachment(blobId);
+      });
 
       if (isAudio) {
         const player = element('audio', 'w-full');
@@ -1114,7 +1142,7 @@ window.showAudioAttachment = function (blobId, mime, base64) {
 window.showAttachmentPreview = function (id, mime, base64) {
   const image = document.querySelector(
       'img[data-attachment-id="' +
-      String(id).replace(/[^0-9]/g, '') +
+      CSS.escape(String(id)) +
       '"]'
   );
 
@@ -1167,8 +1195,39 @@ function liveConnectionRestored() {
 // RESULTAT DE L'ENVOI D'UNE PIECE JOINTE
 // --------------------------------------------------
 
+
+window.nativeVoiceRecordingFailed = function (message) {
+  voiceRecording = false;
+  voiceRecorder = null;
+  voiceRecord.textContent = '🎙';
+  voiceRecord.title = 'Enregistrer un message vocal';
+  voiceRecord.disabled = !selectedId;
+  showStatus(message || 'Échec de l’enregistrement vocal.', 'error', true);
+};
+
+window.nativeVoiceRecordingSending = function () {
+  attachmentBusy = true;
+  attach.disabled = true;
+  voiceRecord.disabled = true;
+  videoRecord.disabled = true;
+  showStatus('Envoi du message vocal…', 'info');
+};
+
+window.nativeVoiceRecordingFinished = function (message) {
+  voiceRecording = false;
+  voiceRecorder = null;
+  voiceRecord.textContent = '🎙';
+  voiceRecord.title = 'Enregistrer un message vocal';
+  voiceRecord.disabled = !selectedId;
+  showStatus(message || 'Message vocal envoyé.', 'success');
+};
+
 function attachmentFinished(message, successful = false) {
   attachmentBusy = false;
+  voiceRecording = false;
+  voiceRecorder = null;
+  voiceRecord.textContent = '🎙';
+  voiceRecord.title = 'Enregistrer un message vocal';
 
   attach.disabled = !selectedId;
   voiceRecord.disabled = !selectedId;
