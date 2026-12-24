@@ -47,7 +47,7 @@
             <ul id="requests"></ul>
           </details>
         </div>
-        <p id="status" class="max-h-20 overflow-auto break-words text-xs text-muted" role="status" hidden></p>
+        <div id="status" class="text-xs text-muted" role="status" aria-live="polite" hidden></div>
       </aside>
       <section class="flex min-w-0 flex-1 flex-col bg-canvas" aria-label="Discussion">
         <header class="flex h-[68px] shrink-0 items-center gap-3 border-b border-line bg-white px-5">
@@ -67,6 +67,7 @@
         <div id="history" class="min-h-0 flex-1 overflow-y-auto px-5 py-5" aria-label="Historique des messages" tabindex="0">
           <div id="messages" class="flex flex-col gap-3"></div>
         </div>
+        <div id="staged-file" class="staged-file" aria-live="polite" hidden></div>
         <form id="composer" class="flex h-[65px] shrink-0 items-center gap-2 border-t border-line bg-white px-3">
           <input id="video-attachment" type="file" hidden accept="video/*,.mp4,.webm,.mov">
           <input id="attachment" type="file" hidden accept=".png,.jpg,.jpeg,.gif,.webp,.pdf,.doc,.docx,.txt,.webm,.ogg,.wav,.m4a,.mp4,.mov">
