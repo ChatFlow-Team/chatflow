@@ -119,7 +119,9 @@ class JavaFxSocketIntegrationTest {
                     + JSON.writeValueAsString(name) + ", {type: 'text/plain'}); "
                     + "const input = document.getElementById('attachment'); "
                     + "Object.defineProperty(input, 'files', {configurable: true, value: [file]}); "
-                    + "input.dispatchEvent(new Event('change', {bubbles: true})); })()");
+                    + "input.dispatchEvent(new Event('change', {bubbles: true})); "
+                    // Picking only stages the file; an accepted one is sent by the Send button.
+                    + "if (!document.getElementById('staged-file').hidden) document.getElementById('send').click(); })()");
         }
         void capture(String name) throws Exception {
             String output = System.getProperty("chatflow.captures");
@@ -351,7 +353,7 @@ class JavaFxSocketIntegrationTest {
             b.capture("scrum53-erreur-envoi");
 
             a.upload("refused.exe", "invalid attachment");
-            await("type de pièce jointe refusé et bouton réactivé", () -> a.is("!document.getElementById('attach').disabled && document.getElementById('status').textContent.includes('Envoi refusé')"));
+            await("type de pièce jointe refusé et bouton réactivé", () -> a.is("!document.getElementById('attach').disabled && document.getElementById('status').textContent.includes('Unsupported format')"));
             a.upload("attachment.txt", "Pièce jointe SCRUM105");
             await("envoi pièce jointe réussi", () -> a.is("!document.getElementById('attach').disabled && document.getElementById('status').textContent.includes('Fichier envoyé')"));
             await("pièce jointe reçue dans le second client", () -> b.is("document.querySelector('button[data-download-id]') !== null"));

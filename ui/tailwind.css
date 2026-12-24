@@ -269,3 +269,13 @@
 .call-actions button[hidden] { display:none; }
 
 #status.notification-error .notification-text { display:block; white-space:normal; overflow-wrap:anywhere; -webkit-line-clamp:unset; }
+
+/* File waiting to be sent */
+.staged-file{display:flex;flex-shrink:0;align-items:center;gap:10px;padding:10px 12px;border-top:1px solid #d5d9e4;background:#fff}
+.staged-file[hidden]{display:none}
+.staged-file-thumbnail{width:48px;height:48px;flex-shrink:0;border-radius:8px;object-fit:cover}
+.staged-file-details{display:flex;min-width:0;flex:1;flex-direction:column;font-size:13px}
+.staged-file-details>*{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.staged-file-remove{width:28px;height:28px;flex-shrink:0;border-radius:6px;font-size:20px;line-height:1}
+.staged-file-remove:hover{background:#eee9ff}
+.staged-file-remove:disabled{opacity:.4}
