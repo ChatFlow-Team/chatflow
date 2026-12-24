@@ -224,3 +224,48 @@
 .incoming-actions button:disabled { opacity:.5; cursor:wait; }
 .incoming-kind { color:#6042ce; font-size:12px; font-weight:700; margin-bottom:8px; }
 @media(prefers-reduced-motion:reduce) { .incoming-orb,.incoming-card { animation:none; } }
+
+/* File attachments: visible, readable cards for every non-image document. */
+.attachment-file-card{display:flex;align-items:center;justify-content:space-between;gap:14px;min-width:230px;max-width:420px;padding:12px;border:1px solid #d9d2ef;border-radius:13px;background:rgba(255,255,255,.82)}
+.attachment-file-details{display:flex;align-items:center;gap:11px;min-width:0}
+.attachment-file-glyph{display:grid;place-items:center;flex-shrink:0;width:42px;height:46px;border-radius:9px;background:#eee9ff;color:#6042ce;font-size:10px;font-weight:800;letter-spacing:.2px}
+.attachment-file-meta{display:flex;flex-direction:column;gap:3px;min-width:0}
+.attachment-file-name{max-width:230px;overflow-wrap:anywhere;font-size:12px;color:#191b32}
+.attachment-file-size{font-size:11px;color:#65627a}
+.attachment-file-download{display:flex;align-items:center;justify-content:center;gap:6px;flex-shrink:0;min-height:34px;padding:0 10px;border-radius:8px;background:#6042ce;color:white;font-size:11px;font-weight:700}
+.attachment-file-download:hover{background:#4d32b3}
+
+/* Scoped sizing: keep the existing palette, bubbles and image previews. */
+.attachment-file-card { box-sizing:border-box; width:300px; min-width:0; max-width:100%; gap:10px; }
+.attachment-file-details { flex:1 1 0%; overflow:hidden; }
+.attachment-file-meta { flex:1 1 0%; overflow:hidden; }
+.attachment-file-name { display:flex; max-width:100%; white-space:nowrap; overflow:hidden; }
+.attachment-file-stem { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.attachment-file-extension { flex:0 0 auto; max-width:45%; overflow:hidden; text-overflow:ellipsis; }
+.attachment-download, .attachment-download-overlay, .attachment-file-download {
+  box-sizing:border-box; width:36px; min-width:36px; max-width:36px; height:36px;
+  min-height:36px; padding:0; flex:0 0 36px; overflow:hidden; white-space:nowrap;
+}
+.attachment-download:disabled, .attachment-download-overlay:disabled { opacity:.5; cursor:wait; }
+.attachment-pdf-card { display:flex; flex-direction:column; align-items:stretch; padding:0; overflow:hidden; gap:0; }
+.attachment-pdf-footer { display:flex; align-items:center; gap:10px; min-width:0; padding:10px; }
+.pdf-thumbnail { display:flex; align-items:center; justify-content:center; width:100%; height:190px; overflow:hidden; padding:8px; cursor:zoom-in; font-size:12px; }
+.pdf-thumbnail[hidden] { display:none; }
+.pdf-thumbnail-image { display:block; width:100%; height:100%; object-fit:contain; }
+#status.notification { box-sizing:border-box; flex-shrink:0; max-width:100%; max-height:none; overflow:hidden; padding:8px 10px; gap:7px; line-height:1.35; }
+#status .notification-text { white-space:normal; display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; text-overflow:ellipsis; }
+#status.notification-success .notification-text { display:block; white-space:nowrap; }
+#status .notification-retry { padding:4px 6px; }
+.functional-icon { display:inline-block; width:20px; height:20px; flex-shrink:0; vertical-align:middle; }
+.call-actions button, #attach, #voice-record, #video-record { display:inline-flex; align-items:center; justify-content:center; }
+@media (max-width:650px) {
+  .attachment-file-card { width:250px; }
+  .attachment-pdf-footer { padding:8px; gap:7px; }
+  .attachment-file-glyph { width:32px; height:38px; }
+  #status.notification { flex-wrap:nowrap; }
+  #status .notification-retry { margin-left:0; }
+}
+
+.call-actions button[hidden] { display:none; }
+
+#status.notification-error .notification-text { display:block; white-space:normal; overflow-wrap:anywhere; -webkit-line-clamp:unset; }

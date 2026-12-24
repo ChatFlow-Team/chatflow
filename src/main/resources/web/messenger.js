@@ -144,6 +144,21 @@ function downloadIcon() {
   return icon;
 }
 
+function functionalIcon(kind) {
+  const paths = {
+    microphone: 'M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0V5 M5 10v1a7 7 0 0 0 14 0v-1 M12 18v4 M8 22h8',
+    camera: 'M3 6h12v12H3z M15 10l6-4v12l-6-4',
+    phone: 'M6 3l4 4-3 3a15 15 0 0 0 7 7l3-3 4 4-2 3C10 22 2 14 3 5z',
+    attachment: 'M8 12l7-7a4 4 0 0 1 6 6L10 22a6 6 0 0 1-8-8L13 3 M5 17L16 6',
+    stop: 'M6 6h12v12H6z'
+  };
+  const svg = downloadIcon();
+  svg.classList.add('functional-icon');
+  svg.querySelector('path').setAttribute('d', paths[kind]);
+  return svg;
+}
+function setFunctionalIcon(button, kind) { button.replaceChildren(functionalIcon(kind)); }
+
 function showImagePreview(preview) {
   if (!imageLightbox) {
     imageLightbox = element('dialog', 'image-lightbox');
@@ -195,8 +210,11 @@ function showIdentity(id, name, username) {
 // NOTIFICATIONS
 // --------------------------------------------------
 
+let statusTimer;
+
 function showStatus(message, type = 'info', showRetry = false) {
   const status = byId('status');
+  clearTimeout(statusTimer);
 
   status.replaceChildren();
   status.hidden = !message;
@@ -225,6 +243,7 @@ function showStatus(message, type = 'info', showRetry = false) {
       message
   );
 
+  text.title = message;
   status.append(icon, text);
 
   // Bouton Réessayer
@@ -256,6 +275,7 @@ function showStatus(message, type = 'info', showRetry = false) {
   });
 
   status.append(close);
+  if (type === 'success') statusTimer = setTimeout(() => { status.hidden = true; }, 4500);
 }
 
 // --------------------------------------------------
@@ -269,7 +289,7 @@ function validateAndUploadSelectedFile(file, input) {
     return;
   }
   if (!isAllowedFile(file)) {
-    showStatus('Format non pris en charge. Choisissez une image, un PDF, DOC, DOCX, TXT, audio ou vidéo.', 'error', true);
+    showStatus('Envoi refusé : format non pris en charge. Choisissez une image, un PDF, DOC, DOCX, TXT, audio ou vidéo.', 'error', true);
     input.value = '';
     return;
   }
@@ -371,7 +391,7 @@ async function toggleVoiceRecording() {
     voiceRecorder.onerror = () => {
       showStatus('Erreur pendant l’enregistrement vocal.', 'error');
       voiceRecording = false;
-      voiceRecord.textContent = '🎙';
+      setFunctionalIcon(voiceRecord, 'microphone');
       voiceRecord.disabled = !selectedId;
       voiceStream?.getTracks().forEach(track => track.stop());
       voiceStream = null;
@@ -381,7 +401,7 @@ async function toggleVoiceRecording() {
       voiceStream?.getTracks().forEach(track => track.stop());
       voiceStream = null;
       voiceRecording = false;
-      voiceRecord.textContent = '🎙';
+      setFunctionalIcon(voiceRecord, 'microphone');
       voiceRecord.title = 'Enregistrer un message vocal';
       voiceRecord.disabled = !selectedId;
       if (!blob.size) { showStatus('Enregistrement vocal vide.', 'error'); return; }
@@ -394,7 +414,7 @@ async function toggleVoiceRecording() {
     };
     voiceRecorder.start();
     voiceRecording = true;
-    voiceRecord.textContent = '■';
+    setFunctionalIcon(voiceRecord, 'stop');
     voiceRecord.title = 'Arrêter et envoyer le message vocal';
     showStatus('Enregistrement en cours… Appuyez de nouveau pour envoyer.', 'info');
   } catch (error) {
@@ -408,12 +428,12 @@ function beginNativeVoiceRecording() {
   try {
     window.chatflow.startVoiceRecording(String(selectedId));
     voiceRecording = true;
-    voiceRecord.textContent = '■';
+    setFunctionalIcon(voiceRecord, 'stop');
     voiceRecord.title = 'Arrêter et envoyer le message vocal';
     showStatus('Enregistrement vocal en cours… Appuyez de nouveau pour envoyer.', 'info');
   } catch (error) {
     voiceRecording = false;
-    voiceRecord.textContent = '🎙';
+    setFunctionalIcon(voiceRecord, 'microphone');
     voiceRecord.disabled = !selectedId;
     showStatus('Impossible de démarrer le microphone : ' + (error?.message || error), 'error');
   }
@@ -703,8 +723,30 @@ function callLabel(call, mine) {
 // AFFICHAGE DES MESSAGES
 // --------------------------------------------------
 
+let pdfObserver;
+
+function schedulePdfPreview(button, id) {
+  // Only fetch cards near the visible history, so a long conversation cannot flood the queue.
+  if (!pdfObserver && typeof IntersectionObserver !== 'undefined') {
+    const observer = new IntersectionObserver(entries => {
+      entries.forEach(entry => {
+        if (!entry.isIntersecting || !entry.target.isConnected) return;
+        observer.unobserve(entry.target);
+        window.chatflow.previewPdf(entry.target.dataset.pdfId);
+      });
+    }, { root: byId('history'), rootMargin: '200px' });
+    pdfObserver = observer;
+  }
+  setTimeout(() => {
+    if (!button.isConnected) return;
+    if (pdfObserver) pdfObserver.observe(button);
+    else window.chatflow.previewPdf(id);
+  }, 0);
+}
+
 function showMessages(id, payload) {
   if (id !== selectedId) return;
+  if (pdfObserver) { pdfObserver.disconnect(); pdfObserver = null; }
   const rows = JSON.parse(payload).sort((a, b) => {
     return new Date(a.sentAt).getTime() -
         new Date(b.sentAt).getTime();
@@ -780,7 +822,8 @@ function showMessages(id, payload) {
       const download = element('button', isImage ? 'attachment-download-overlay' : 'attachment-download');
       download.type = 'button';
       download.setAttribute('aria-label', 'Télécharger ' + file.filename);
-      download.title = 'Télécharger ' + file.filename;
+      download.title = 'Télécharger';
+      download.disabled = downloading.has(String(file.id));
       download.append(downloadIcon());
       download.dataset.downloadId = String(file.id);
       download.addEventListener('click', () => {
@@ -825,12 +868,43 @@ function showMessages(id, payload) {
         const details = element('div', 'attachment-file-details');
         const glyph = element('span', 'attachment-file-glyph', fileGlyph(file.filename, file.contentType));
         const meta = element('div', 'attachment-file-meta');
-        meta.append(element('strong', 'attachment-file-name', file.filename || 'Fichier joint'));
+        const filename = element('strong', 'attachment-file-name');
+        filename.title = file.filename || 'Fichier joint';
+        const name = file.filename || 'Fichier joint';
+        const dot = name.lastIndexOf('.');
+        filename.append(element('span', 'attachment-file-stem', dot > 0 ? name.slice(0, dot) : name));
+        if (dot > 0) filename.append(element('span', 'attachment-file-extension', name.slice(dot)));
+        meta.append(filename);
         meta.append(element('span', 'attachment-file-size', formatFileSize(file.byteSize)));
         details.append(glyph, meta);
         download.className = 'attachment-download attachment-file-download';
-        download.append(element('span', '', 'Télécharger'));
+
         card.append(details, download);
+        const isPdf = String(file.contentType || '').toLowerCase() === 'application/pdf'
+          || /\.pdf$/i.test(file.filename || '');
+        if (isPdf) {
+          card.classList.add('attachment-pdf-card');
+          const thumbnail = element('button', 'pdf-thumbnail', 'Aperçu PDF en cours…');
+          thumbnail.type = 'button';
+          thumbnail.disabled = true;
+          thumbnail.dataset.pdfId = String(file.id);
+          thumbnail.title = 'Consulter le document';
+          thumbnail.setAttribute('aria-label', 'Consulter ' + name);
+          thumbnail.addEventListener('click', () => window.chatflow.openPdf(String(file.id)));
+          const footer = element('div', 'attachment-pdf-footer');
+          footer.append(details, download);
+          card.replaceChildren(thumbnail, footer);
+          const summary = meta.querySelector('.attachment-file-size');
+          summary.dataset.pdfSummary = String(file.id);
+          summary.dataset.size = formatFileSize(file.byteSize);
+          summary.textContent = summary.dataset.size + ' · PDF';
+          if (Number(file.byteSize || 0) <= 12 * 1024 * 1024) {
+            schedulePdfPreview(thumbnail, String(file.id));
+          } else {
+            thumbnail.textContent = 'PDF trop volumineux pour un aperçu';
+            thumbnail.hidden = true;
+          }
+        }
         bubble.append(card);
       }
 
@@ -1010,6 +1084,9 @@ function messageFinished(id, body, successful) {
 }
 
 window.chatflowReady = function () {
+  [['attach', 'attachment'], ['voice-record', 'microphone'], ['video-record', 'camera'],
+    ['audio-call', 'phone'], ['video-call', 'camera'], ['group-audio-call', 'phone'],
+    ['group-video-call', 'camera']].forEach(([id, kind]) => setFunctionalIcon(byId(id), kind));
   byId('search-form').addEventListener('submit', event => {
     event.preventDefault();
     window.chatflow.search(search.value.trim(), false);
@@ -1151,6 +1228,32 @@ window.showAttachmentPreview = function (id, mime, base64) {
   }
 };
 
+window.showPdfPreview = function (id, pages, base64) {
+  document.querySelectorAll('[data-pdf-id]').forEach(button => {
+    if (button.dataset.pdfId !== String(id)) return;
+    const image = element('img', 'pdf-thumbnail-image');
+    image.src = 'data:image/png;base64,' + base64;
+    image.alt = 'Première page du document PDF';
+    button.replaceChildren(image);
+    button.disabled = false;
+    button.hidden = false;
+  });
+  document.querySelectorAll('[data-pdf-summary]').forEach(summary => {
+    if (summary.dataset.pdfSummary === String(id)) {
+      summary.textContent = pages + (Number(pages) === 1 ? ' page · ' : ' pages · ')
+        + summary.dataset.size + ' · PDF';
+    }
+  });
+};
+
+window.pdfPreviewFailed = function (id, message) {
+  document.querySelectorAll('[data-pdf-id]').forEach(button => {
+    if (button.dataset.pdfId !== String(id)) return;
+    button.hidden = true;
+    button.parentNode.title = message || 'Aperçu indisponible. Le téléchargement reste disponible.';
+  });
+};
+
 function historyFailed(id) {
   if (id === selectedId) {
     byId('messages').replaceChildren(
@@ -1199,7 +1302,7 @@ function liveConnectionRestored() {
 window.nativeVoiceRecordingFailed = function (message) {
   voiceRecording = false;
   voiceRecorder = null;
-  voiceRecord.textContent = '🎙';
+  setFunctionalIcon(voiceRecord, 'microphone');
   voiceRecord.title = 'Enregistrer un message vocal';
   voiceRecord.disabled = !selectedId;
   showStatus(message || 'Échec de l’enregistrement vocal.', 'error', true);
@@ -1216,7 +1319,7 @@ window.nativeVoiceRecordingSending = function () {
 window.nativeVoiceRecordingFinished = function (message) {
   voiceRecording = false;
   voiceRecorder = null;
-  voiceRecord.textContent = '🎙';
+  setFunctionalIcon(voiceRecord, 'microphone');
   voiceRecord.title = 'Enregistrer un message vocal';
   voiceRecord.disabled = !selectedId;
   showStatus(message || 'Message vocal envoyé.', 'success');
@@ -1226,7 +1329,7 @@ function attachmentFinished(message, successful = false) {
   attachmentBusy = false;
   voiceRecording = false;
   voiceRecorder = null;
-  voiceRecord.textContent = '🎙';
+  setFunctionalIcon(voiceRecord, 'microphone');
   voiceRecord.title = 'Enregistrer un message vocal';
 
   attach.disabled = !selectedId;
@@ -1251,12 +1354,12 @@ function attachmentFinished(message, successful = false) {
 // RESULTAT DU TELECHARGEMENT
 // --------------------------------------------------
 
-function attachmentDownloadFinished(blobId, message) {
+function attachmentDownloadFinished(blobId, message, type = 'info') {
   downloading.delete(blobId);
   document.querySelectorAll('button[data-download-id]').forEach(button => {
     if (button.dataset.downloadId === blobId) button.disabled = false;
   });
-  showStatus(message);
+  showStatus(message, type);
 }
 
 window.closeIncomingCall = function () {
