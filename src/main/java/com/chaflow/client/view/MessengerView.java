@@ -8,6 +8,7 @@ import com.chaflow.client.service.CallMediaSession;
 import com.chaflow.client.service.CallSignalBuffer;
 import com.chaflow.client.service.CallSignalSender;
 import com.chaflow.client.service.MediaPermissionService;
+import com.chaflow.client.service.PdfPreviewService;
 import com.chaflow.client.service.VoiceRecordingService;
 import com.chaflow.shared.AttachmentFiles;
 import com.fasterxml.jackson.core.json.JsonWriteFeature;
@@ -62,6 +63,8 @@ public final class MessengerView {
     private final MessengerController messenger;
     private final ChatController chat;
     private final ExecutorService io;
+    private final PdfPreviewService pdfPreviews;
+    private PdfDocumentView pdfDocument;
     private final Set<Path> voicePreviews = ConcurrentHashMap.newKeySet();
     private final VoiceRecordingService voiceCapture = new VoiceRecordingService();
     private VoiceRecordingService.Clip voiceClip;
@@ -128,6 +131,7 @@ public final class MessengerView {
         this.chat = chat;
         this.io = io;
         this.signedOut = signedOut;
+        pdfPreviews = new PdfPreviewService(id -> chat.downloadAttachment(account.token(), id));
         callSignalSender = new CallSignalSender(id -> !closed && activeCallId == id,
                 (id, type, payload) -> chat.signalCall(account.token(), id, type, payload),
                 (id, error) -> onUi(() -> {
@@ -286,6 +290,7 @@ public final class MessengerView {
             String presence
     ) {
         selectedId = id;
+        pdfPreviews.cancelThumbnails();
         selectionVersion++;
         status("");
 
@@ -311,6 +316,7 @@ public final class MessengerView {
                     refreshConversations();
                 });
             } catch (IOException error) {
+                if (error instanceof SocketClient.ServerException) pdfPreviews.invalidateAll();
                 onUi(() -> {
                     if (selectionVersion == version) {
                         page.call("historyFailed", Long.toString(id));
@@ -711,6 +717,28 @@ public final class MessengerView {
             });
         }
 
+        public void previewPdf(String blobId) {
+            if (closed) return;
+            long id = parseLong(blobId);
+            if (id <= 0) return;
+            long version = selectionVersion;
+            pdfPreviews.thumbnail(id).whenComplete((preview, error) -> onUi(() -> {
+                if (version != selectionVersion) return;
+                if (error != null) page.call("pdfPreviewFailed", blobId, PdfPreviewService.failure(error).getMessage());
+                else page.call("showPdfPreview", blobId, preview.pages(), preview.pngBase64());
+            }));
+        }
+
+        public void openPdf(String blobId) {
+            if (closed) return;
+            long id = parseLong(blobId);
+            if (id <= 0) return;
+            if (pdfDocument != null) pdfDocument.close();
+            pdfDocument = new PdfDocumentView(page.root().getScene() == null ? null
+                    : page.root().getScene().getWindow(), pdfPreviews, id);
+            pdfDocument.show();
+        }
+
         public void downloadAttachment(String blobId) {
             status("Téléchargement de la pièce jointe…");
 
@@ -739,6 +767,7 @@ public final class MessengerView {
                         }
                     });
                 } catch (Exception error) {
+                    if (error instanceof SocketClient.ServerException) pdfPreviews.invalidate(Long.parseLong(blobId));
                     onUi(() -> downloadFinished(blobId, "Téléchargement impossible : " + transferError(error)));
                 }
             });
@@ -1426,7 +1455,7 @@ public final class MessengerView {
         );
 
         if (destination == null) {
-            downloadFinished(blobId, "Téléchargement annulé.");
+            downloadFinished(blobId, "Téléchargement annulé.", "info");
             return;
         }
 
@@ -1451,7 +1480,7 @@ public final class MessengerView {
                     confirmation.setHeaderText(null);
                     if (page.root().getScene() != null) confirmation.initOwner(page.root().getScene().getWindow());
                     if (confirmation.showAndWait().orElse(ButtonType.CANCEL) != ButtonType.YES) {
-                        downloadFinished(blobId, "Enregistrement annulé.");
+                        downloadFinished(blobId, "Enregistrement annulé.", "info");
                         return;
                     }
                 }
@@ -1472,7 +1501,7 @@ public final class MessengerView {
 
                 onUi(() -> downloadFinished(
                         blobId,
-                        "Fichier enregistré : " + target.getFileName()
+                        "Fichier enregistré : " + target.getFileName(), "success"
                 ));
 
             } catch (Exception error) {
@@ -1492,7 +1521,11 @@ public final class MessengerView {
     }
 
     private void downloadFinished(String blobId, String message) {
-        page.call("attachmentDownloadFinished", blobId, message);
+        downloadFinished(blobId, message, "error");
+    }
+
+    private void downloadFinished(String blobId, String message, String type) {
+        page.call("attachmentDownloadFinished", blobId, message, type);
     }
 
     private static String transferError(Exception error) {
@@ -1514,6 +1547,8 @@ public final class MessengerView {
     /** Stops delivering UI updates and returns the socket cleanup for a background thread. */
     public Runnable detach() {
         closed = true;
+        pdfPreviews.close();
+        if (pdfDocument != null) { pdfDocument.close(); pdfDocument = null; }
         voiceCapture.close();
         voiceClip = null; voiceConversation = null; voiceRevision++;
         pendingCallSignals.clear();

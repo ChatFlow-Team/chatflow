@@ -86,7 +86,13 @@ mvn javafx:run -Djavafx.args="-Dchaflow.host=192.168.1.10 -Dchaflow.port=5050"
 ## 4. Build a native desktop installer
 
 Build on the target operating system; jpackage does not cross-compile installers.
-Run `mvn clean install` from the project root:
+Build the WebView stylesheet and then run `mvn clean install` from the project root:
+
+```bash
+npm ci
+npm run build:css
+mvn clean install
+```
 
 - Windows creates `target/ChaFlow-1.0.0.exe` and requires WiX Toolset.
 - Linux creates a `.deb` package and requires `dpkg-deb`.
@@ -95,7 +101,7 @@ Run `mvn clean install` from the project root:
 The installer bundles a Java runtime and JavaFX modules for the build platform.
 The desktop client still connects to a separately running ChaFlow socket server.
 
-### Regenerate the WebView stylesheet
+### Build the WebView stylesheet
 
 After editing the HTML, JavaScript or Tailwind source, run these commands from the project root:
 
