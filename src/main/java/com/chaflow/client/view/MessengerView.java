@@ -9,6 +9,7 @@ import com.chaflow.client.service.CallSignalBuffer;
 import com.chaflow.client.service.CallSignalSender;
 import com.chaflow.client.service.MediaPermissionService;
 import com.chaflow.client.service.PdfPreviewService;
+import com.chaflow.client.service.VoiceRecordingService;
 import com.chaflow.shared.AttachmentFiles;
 import com.fasterxml.jackson.core.json.JsonWriteFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
@@ -33,14 +34,6 @@ import javafx.stage.Stage;
 import javafx.util.Duration;
 
 import java.io.IOException;
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
-import javax.sound.sampled.AudioFileFormat;
-import javax.sound.sampled.AudioFormat;
-import javax.sound.sampled.AudioInputStream;
-import javax.sound.sampled.AudioSystem;
-import javax.sound.sampled.DataLine;
-import javax.sound.sampled.TargetDataLine;
 import java.nio.file.AccessDeniedException;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileAlreadyExistsException;
@@ -72,6 +65,12 @@ public final class MessengerView {
     private final ExecutorService io;
     private final PdfPreviewService pdfPreviews;
     private PdfDocumentView pdfDocument;
+    private final Set<Path> voicePreviews = ConcurrentHashMap.newKeySet();
+    private final VoiceRecordingService voiceCapture = new VoiceRecordingService();
+    private VoiceRecordingService.Clip voiceClip;
+    private Path voiceDraftPreview;
+    private String voiceConversation;
+    private long voiceRevision;
     private final Runnable signedOut;
     private final LocalWebView page;
 
@@ -333,84 +332,49 @@ public final class MessengerView {
     }
 
     public final class Actions {
-        private volatile TargetDataLine nativeVoiceLine;
-        private volatile Thread nativeVoiceThread;
-        private volatile String nativeVoiceConversationId;
-        private volatile boolean nativeVoiceStopRequested;
-
-        /** Native microphone fallback for JavaFX WebView builds without MediaRecorder. */
         public void startVoiceRecording(String conversationId) {
-            if (closed || conversationId == null || !conversationId.matches("[0-9]+"))
-                throw new IllegalArgumentException("Conversation invalide.");
-            if (nativeVoiceLine != null) throw new IllegalStateException("Un enregistrement est déjà en cours.");
-            long id = Long.parseLong(conversationId);
-            if (id <= 0 || id != selectedId) throw new IllegalStateException("Sélectionnez une conversation active.");
-            if (!MediaPermissionService.request(page.root().getScene() == null ? null
-                    : page.root().getScene().getWindow(), false, account.userId()))
+            if (closed || selectedId <= 0 || !Long.toString(selectedId).equals(conversationId))
+                throw new IllegalStateException("Sélectionnez une conversation.");
+            if (activeCallId > 0 || activeGroupCallId > 0 || incomingCallId > 0 || callActionPending || mediaStarting)
+                throw new IllegalStateException("Microphone réservé à l’appel.");
+            if (voiceConversation != null) throw new IllegalStateException("Terminez le message vocal actuel.");
+            if (!MediaPermissionService.request(page.root().getScene().getWindow(), false, account.userId()))
                 throw new IllegalStateException("Autorisation du microphone refusée.");
-
-            AudioFormat format = new AudioFormat(16000.0f, 16, 1, true, false);
-            try {
-                DataLine.Info info = new DataLine.Info(TargetDataLine.class, format);
-                TargetDataLine line = (TargetDataLine) AudioSystem.getLine(info);
-                line.open(format, 4096);
-                nativeVoiceConversationId = conversationId;
-                nativeVoiceStopRequested = false;
-                nativeVoiceLine = line;
-                line.start();
-                Thread recorder = new Thread(() -> captureNativeVoice(line, format, conversationId),
-                        "chatflow-native-voice-recorder");
-                recorder.setDaemon(true);
-                nativeVoiceThread = recorder;
-                recorder.start();
-            } catch (Exception error) {
-                nativeVoiceLine = null;
-                nativeVoiceConversationId = null;
-                throw new IllegalStateException("Microphone indisponible : " + error.getMessage(), error);
-            }
-        }
-
-        public void stopVoiceRecording() {
-            TargetDataLine line = nativeVoiceLine;
-            if (line == null) throw new IllegalStateException("Aucun enregistrement vocal en cours.");
-            nativeVoiceStopRequested = true;
-            line.stop();
-            line.close(); // unblocks the capture thread
-        }
-
-        private void captureNativeVoice(TargetDataLine line, AudioFormat format, String conversationId) {
-            ByteArrayOutputStream pcm = new ByteArrayOutputStream();
-            byte[] buffer = new byte[4096];
-            boolean tooLarge = false;
-            try {
-                while (!nativeVoiceStopRequested && !closed) {
-                    int count;
-                    try { count = line.read(buffer, 0, buffer.length); }
-                    catch (IllegalArgumentException stopped) { break; }
-                    if (count <= 0) break;
-                    if (pcm.size() + count > 12 * 1024 * 1024 - 44) { tooLarge = true; break; }
-                    pcm.write(buffer, 0, count);
+            if (closed || activeCallId > 0 || activeGroupCallId > 0 || incomingCallId > 0 || callActionPending)
+                throw new IllegalStateException("Microphone réservé à l’appel.");
+            long revision = ++voiceRevision;
+            voiceConversation = conversationId;
+            try { voiceCapture.start(() -> onUi(() -> {
+                if (voiceRevision == revision) page.call("voiceRecordingStarted");
+            })).thenApply(clip -> {
+                try { return Map.entry(clip, createAudioPreview(clip.wav(), ".wav")); }
+                catch (IOException error) { throw new java.util.concurrent.CompletionException(error); }
+            }).whenComplete((preview, error) -> onUi(() -> {
+                if (voiceRevision != revision) {
+                    if (preview != null) new Actions().releaseAudioPreview(preview.getValue().toUri().toString());
+                    return;
                 }
-                byte[] raw = pcm.toByteArray();
-                if (tooLarge) throw new IllegalStateException("Message vocal trop volumineux (12 Mo maximum).");
-                if (raw.length < 1600) throw new IllegalStateException("Enregistrement vocal trop court ou vide.");
-                ByteArrayOutputStream wav = new ByteArrayOutputStream(raw.length + 44);
-                try (AudioInputStream audio = new AudioInputStream(new ByteArrayInputStream(raw),
-                        format, raw.length / format.getFrameSize())) {
-                    AudioSystem.write(audio, AudioFileFormat.Type.WAVE, wav);
+                if (error != null) { voiceConversation = null; page.call("nativeVoiceRecordingFailed", "Enregistrement impossible. Vérifiez le microphone et ses permissions."); }
+                else {
+                    voiceClip = preview.getKey(); voiceDraftPreview = preview.getValue();
+                    page.call("voiceRecordingReady", voiceClip.seconds(), voiceDraftPreview.toUri().toString());
                 }
-                String filename = "message-vocal-" + System.currentTimeMillis() + ".wav";
-                String base64 = Base64.getEncoder().encodeToString(wav.toByteArray());
-                onUi(() -> page.call("nativeVoiceRecordingSending"));
-                upload(conversationId, filename, "audio/wav", base64);
-            } catch (Exception error) {
-                onUi(() -> page.call("nativeVoiceRecordingFailed", "Échec du message vocal : " + transferError(error)));
-            } finally {
-                line.close();
-                if (nativeVoiceLine == line) nativeVoiceLine = null;
-                nativeVoiceThread = null;
-                nativeVoiceConversationId = null;
-            }
+            })); } catch (RuntimeException error) { voiceConversation = null; throw error; }
+        }
+        public void stopVoiceRecording() { voiceCapture.stop(); }
+        public void cancelVoiceRecording() { cancelVoice(); }
+        public void sendVoiceRecording() {
+            if (voiceClip == null || voiceConversation == null) return;
+            var clip = voiceClip; String conversation = voiceConversation;
+            voiceClip = null; voiceConversation = null;
+            releaseVoiceDraft();
+            run(() -> {
+                String encoded = Base64.getEncoder().encodeToString(clip.wav());
+                onUi(() -> {
+                    page.call("nativeVoiceRecordingSending");
+                    new Actions().upload(conversation, "message-vocal-" + System.currentTimeMillis() + ".wav", "audio/wav", encoded);
+                });
+            });
         }
         public void ready() {
             initialize();
@@ -643,7 +607,9 @@ public final class MessengerView {
         }
 
         public void upload(String conversationId, String filename, String contentType, String base64Data) {
-            status("Envoi de « " + filename + " »…");
+            boolean voice = contentType != null && contentType.startsWith("audio/")
+                    && filename != null && filename.matches("message-vocal-[0-9]+\\.(wav|webm|ogg|m4a)");
+            status(voice ? "Envoi du message vocal…" : "Envoi de « " + filename + " »…");
             run(() -> {
                 try {
                     long id = Long.parseLong(conversationId);
@@ -674,7 +640,7 @@ public final class MessengerView {
                     onUi(() -> {
                         page.call(
                                 "attachmentFinished",
-                                "Fichier envoyé avec succès : " + filename,
+                                voice ? "Message vocal envoyé." : "Fichier envoyé avec succès : " + filename,
                                 true
                         );
 
@@ -724,11 +690,29 @@ public final class MessengerView {
 
                     if (!mime.startsWith("image/") && !mime.startsWith("audio/") && !mime.startsWith("video/")) return;
                     String data = Objects.toString(result.get("data"), "");
+                    if (mime.startsWith("audio/")) {
+                        byte[] bytes = Base64.getDecoder().decode(data);
+                        if (bytes.length > 12 * 1024 * 1024) throw new IOException("Fichier audio trop volumineux.");
+                        String suffix = switch (mime) { case "audio/wav", "audio/x-wav" -> ".wav"; case "audio/mp4" -> ".m4a"; case "audio/ogg" -> ".ogg"; default -> ".webm"; };
+                        Path temporary = createAudioPreview(bytes, suffix);
+                        onUi(() -> page.call("showAudioAttachment", blobId, mime, temporary.toUri().toString()));
+                        return;
+                    }
                     onUi(() -> page.call(
                             mime.startsWith("audio/") ? "showAudioAttachment" : mime.startsWith("video/") ? "showVideoAttachment" : "showAttachmentPreview",
                             blobId, mime, data));
                 } catch (Exception error) {
-                    onUi(() -> status("Aperçu indisponible : " + transferError(error)));
+                    onUi(() -> { page.call("audioPreviewFailed", blobId); status("Aperçu indisponible : " + transferError(error)); });
+                }
+            });
+        }
+
+        public void releaseAudioPreview(String uri) {
+            run(() -> {
+                Path path = Path.of(java.net.URI.create(uri));
+                if (voicePreviews.contains(path)) {
+                    Files.deleteIfExists(path);
+                    voicePreviews.remove(path);
                 }
             });
         }
@@ -1051,6 +1035,7 @@ public final class MessengerView {
     }
 
     private void startGroupPeer(long remoteUserId) {
+        cancelVoice();
         long callId = activeGroupCallId;
         if (callId <= 0 || remoteUserId <= 0 || remoteUserId == account.userId()
                 || groupMediaSessions.containsKey(remoteUserId) || !groupPeersStarting.add(remoteUserId)) return;
@@ -1060,6 +1045,7 @@ public final class MessengerView {
             try {
                 // Stable tie-breaker prevents both ends of a mesh pair from being impolite.
                 boolean polite = account.userId() > remoteUserId;
+                voiceCapture.released().get(5, java.util.concurrent.TimeUnit.SECONDS);
                 created = new CallMediaSession(video, polite, payload -> io.submit(() -> {
                     try {
                         chat.signalGroupCall(account.token(), callId, remoteUserId,
@@ -1229,6 +1215,7 @@ public final class MessengerView {
     }
 
     private void startMedia(long callId, boolean video, boolean polite) {
+        cancelVoice();
         if (mediaSession != null || mediaStarting || activeCallId != callId) return;
         mediaStarting = true;
         long revision = callRevision;
@@ -1237,6 +1224,7 @@ public final class MessengerView {
         io.submit(() -> {
             CallMediaSession created;
             try {
+                voiceCapture.released().get(5, java.util.concurrent.TimeUnit.SECONDS);
                 created = new CallMediaSession(video, polite,
                         payload -> callSignalSender.send(callId, payload),
                         state -> onUi(() -> {
@@ -1561,10 +1549,13 @@ public final class MessengerView {
         closed = true;
         pdfPreviews.close();
         if (pdfDocument != null) { pdfDocument.close(); pdfDocument = null; }
+        voiceCapture.close();
+        voiceClip = null; voiceConversation = null; voiceRevision++;
         pendingCallSignals.clear();
         callSignalSender.close();
         presenceRefresh.stop();
         stopCallTimer();
+        page.call("stopVoicePlayback");
         page.detach();
         CallMediaSession closingMedia = mediaSession;
         mediaSession = null;
@@ -1572,9 +1563,39 @@ public final class MessengerView {
         SocketClient.EventConnection connection = events;
         events = null;
         return () -> {
+            for (Path path : voicePreviews) {
+                try { Files.deleteIfExists(path); } catch (IOException error) { path.toFile().deleteOnExit(); }
+            }
+            voicePreviews.clear();
             if (connection != null) connection.close();
             if (closingMedia != null) { try { closingMedia.close(); } catch (Exception ignored) { } }
         };
+    }
+
+    private Path createAudioPreview(byte[] bytes, String suffix) throws IOException {
+        if (closed) throw new IOException("Client fermé.");
+        Path temporary = Files.createTempFile("chatflow-voice-", suffix);
+        voicePreviews.add(temporary);
+        try {
+            Files.write(temporary, bytes);
+            if (closed) throw new IOException("Client fermé.");
+            return temporary;
+        } catch (IOException error) {
+            Files.deleteIfExists(temporary); voicePreviews.remove(temporary); throw error;
+        }
+    }
+
+    private void releaseVoiceDraft() {
+        if (voiceDraftPreview != null) {
+            new Actions().releaseAudioPreview(voiceDraftPreview.toUri().toString());
+            voiceDraftPreview = null;
+        }
+    }
+
+    private void cancelVoice() {
+        releaseVoiceDraft();
+        voiceRevision++; voiceCapture.cancel(); voiceClip = null; voiceConversation = null;
+        if (!closed) page.call("voiceRecordingCancelled");
     }
 
     private void onUi(Runnable action) {

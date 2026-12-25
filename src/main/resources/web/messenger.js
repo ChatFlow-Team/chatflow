@@ -23,9 +23,6 @@ let conversations = [];
 let knownFriends = [];
 let imageLightbox;
 let imageLightboxImage;
-let voiceRecorder = null;
-let voiceChunks = [];
-let voiceStream = null;
 let voiceRecording = false;
 let videoRecorder = null;
 let videoChunks = [];
@@ -363,81 +360,52 @@ function retryAttachment() {
   startAttachmentUpload(failedAttachment);
 }
 
-async function toggleVoiceRecording() {
-  if (voiceRecording) {
-    voiceRecord.disabled = true;
-    voiceRecord.textContent = '…';
-    if (voiceRecorder) voiceRecorder.stop();
-    else {
-      try { window.chatflow.stopVoiceRecording(); }
-      catch (error) { window.nativeVoiceRecordingFailed('Impossible d’arrêter l’enregistrement : ' + (error?.message || error)); }
-    }
-    return;
-  }
-  if (!selectedId || attachmentBusy) return;
-  // JavaFX WebView versions without MediaRecorder can still send an audio recording
-  // created by the operating system or another recorder application.
-  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
-    beginNativeVoiceRecording();
-    return;
-  }
-  try {
-    voiceStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    const preferred = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/webm', 'audio/ogg']
-      .find(type => MediaRecorder.isTypeSupported(type));
-    voiceRecorder = new MediaRecorder(voiceStream, preferred ? { mimeType: preferred } : undefined);
-    voiceChunks = [];
-    voiceRecorder.ondataavailable = event => { if (event.data?.size) voiceChunks.push(event.data); };
-    voiceRecorder.onerror = () => {
-      showStatus('Erreur pendant l’enregistrement vocal.', 'error');
-      voiceRecording = false;
-      setFunctionalIcon(voiceRecord, 'microphone');
-      voiceRecord.disabled = !selectedId;
-      voiceStream?.getTracks().forEach(track => track.stop());
-      voiceStream = null;
-    };
-    voiceRecorder.onstop = () => {
-      const blob = new Blob(voiceChunks, { type: voiceRecorder.mimeType || 'audio/webm' });
-      voiceStream?.getTracks().forEach(track => track.stop());
-      voiceStream = null;
-      voiceRecording = false;
-      setFunctionalIcon(voiceRecord, 'microphone');
-      voiceRecord.title = 'Enregistrer un message vocal';
-      voiceRecord.disabled = !selectedId;
-      if (!blob.size) { showStatus('Enregistrement vocal vide.', 'error'); return; }
-      if (blob.size > 12 * 1024 * 1024) { showStatus('Message vocal trop volumineux (12 Mo maximum).', 'error'); return; }
-      const extension = blob.type.includes('ogg') ? 'ogg' : blob.type.includes('mp4') ? 'm4a' : 'webm';
-      startAttachmentUpload({
-        conversationId: String(selectedId),
-        file: new File([blob], 'message-vocal-' + Date.now() + '.' + extension, { type: blob.type })
-      });
-    };
-    voiceRecorder.start();
-    voiceRecording = true;
-    setFunctionalIcon(voiceRecord, 'stop');
-    voiceRecord.title = 'Arrêter et envoyer le message vocal';
-    showStatus('Enregistrement en cours… Appuyez de nouveau pour envoyer.', 'info');
-  } catch (error) {
-    console.warn('WebView microphone API unavailable; switching to native recorder.', error);
-    beginNativeVoiceRecording();
-  }
+let voiceTimer;
+let voiceStarted;
+let voiceState = 'idle';
+function resetVoiceControls() {
+  clearInterval(voiceTimer); voiceRecording = false; voiceState = 'idle';
+  byId('voice-draft').querySelectorAll('audio').forEach(audio => { audio.pause(); audio.removeAttribute('src'); audio.load(); });
+  byId('voice-draft').replaceChildren();
+  byId('voice-panel').hidden = true;
+  byId('voice-cancel').disabled = false;
+  voiceRecord.disabled = !selectedId; setFunctionalIcon(voiceRecord, 'microphone');
+  voiceRecord.title = 'Enregistrer un message vocal';
+  voiceRecord.setAttribute('aria-label', 'Enregistrer un message vocal');
+  attach.disabled = !selectedId; videoRecord.disabled = !selectedId;
 }
-
-function beginNativeVoiceRecording() {
-  if (!selectedId || attachmentBusy) return;
-  try {
-    window.chatflow.startVoiceRecording(String(selectedId));
-    voiceRecording = true;
-    setFunctionalIcon(voiceRecord, 'stop');
-    voiceRecord.title = 'Arrêter et envoyer le message vocal';
-    showStatus('Enregistrement vocal en cours… Appuyez de nouveau pour envoyer.', 'info');
-  } catch (error) {
-    voiceRecording = false;
-    setFunctionalIcon(voiceRecord, 'microphone');
-    voiceRecord.disabled = !selectedId;
-    showStatus('Impossible de démarrer le microphone : ' + (error?.message || error), 'error');
+function toggleVoiceRecording() {
+  if (voiceState === 'recording') {
+    voiceState = 'stopping'; voiceRecord.disabled = true; clearInterval(voiceTimer);
+    window.chatflow.stopVoiceRecording(); return;
   }
+  if (!selectedId || attachmentBusy || voiceState !== 'idle') return;
+  voiceState = 'starting'; voiceRecord.disabled = true;
+  byId('voice-panel').hidden = false;
+  byId('voice-duration').textContent = 'Ouverture du microphone…';
+  byId('voice-send').disabled = true;
+  attach.disabled = true; videoRecord.disabled = true;
+  try { window.chatflow.startVoiceRecording(String(selectedId)); }
+  catch (error) { resetVoiceControls(); showStatus(String(error.message || error), 'error'); }
 }
+window.voiceRecordingStarted = function () {
+  voiceState = 'recording'; voiceRecording = true; voiceStarted = Date.now();
+  voiceRecord.disabled = false; setFunctionalIcon(voiceRecord, 'stop');
+  voiceRecord.title = 'Arrêter l’enregistrement';
+  voiceRecord.setAttribute('aria-label', 'Arrêter l’enregistrement');
+  byId('voice-duration').textContent = '0:00';
+  voiceTimer = setInterval(() => {
+    const seconds = Math.floor((Date.now() - voiceStarted) / 1000);
+    byId('voice-duration').textContent = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+  }, 250);
+};
+window.voiceRecordingReady = function (seconds, uri) {
+  byId('voice-draft').replaceChildren(voiceCard('draft', uri, Number(seconds)));
+  clearInterval(voiceTimer); voiceRecording = false; voiceState = 'ready'; voiceRecord.disabled = true;
+  byId('voice-duration').textContent = Number(seconds).toFixed(1) + ' s';
+  byId('voice-send').disabled = false;
+};
+window.voiceRecordingCancelled = resetVoiceControls;
 
 async function toggleVideoRecording() {
   if (videoRecording) { videoRecorder?.stop(); videoRecord.disabled = true; videoRecord.textContent = '…'; return; }
@@ -519,6 +487,99 @@ function fileGlyph(filename, contentType) {
   return 'FILE';
 }
 
+function isVoiceFilename(name) { return /^message-vocal-[0-9]+\.(wav|webm|ogg|m4a)$/i.test(name || ''); }
+function audioTime(seconds) {
+  if (!Number.isFinite(seconds)) return '--:--';
+  return Math.floor(seconds / 60) + ':' + String(Math.floor(seconds % 60)).padStart(2, '0');
+}
+function voiceIcon(paused) {
+  const icon = downloadIcon();
+  icon.querySelector('path').setAttribute('d', paused ? 'M8 5l11 7-11 7z' : 'M8 5v14M16 5v14');
+  return icon;
+}
+function stopVoicePlayback() {
+  if (voiceObserver) voiceObserver.disconnect();
+  document.querySelectorAll('.voice-card audio').forEach(audio => { audio.pause(); audio.removeAttribute('src'); audio.load(); });
+  audioPreviews.clear(); audioPending.clear();
+}
+let voiceObserver;
+function voiceCard(id, uri, seconds) {
+  const card = element('div', 'voice-card'); card.dataset.voiceId = id;
+  const audio = element('audio'); audio.hidden = true; audio.preload = 'metadata';
+  if (id !== 'draft') audio.dataset.attachmentId = id;
+  const play = element('button', 'voice-play'); play.type = 'button'; play.id = 'voice-play-' + id;
+  play.setAttribute('aria-label', 'Lire le message vocal'); play.append(voiceIcon(true));
+  const details = element('div', 'voice-details');
+  const progress = element('input', 'voice-progress'); progress.type = 'range';
+  progress.min = '0'; progress.max = '100'; progress.value = '0'; progress.step = '0.1';
+  progress.disabled = true; progress.setAttribute('aria-label', 'Position du message vocal');
+  const times = element('span', 'voice-times', '0:00 / ' + audioTime(seconds));
+  const state = element('span', 'voice-state', 'Chargement…'); state.setAttribute('role', 'status');
+  details.append(element('span', 'voice-title', 'Message vocal'), progress, times, state);
+  card.append(play, details, audio);
+  let pendingPlay = false;
+  let completed = false;
+  const update = () => {
+    progress.value = Number.isFinite(audio.duration) && audio.duration > 0 ? String(audio.currentTime / audio.duration * 100) : '0';
+    progress.disabled = !Number.isFinite(audio.duration);
+    times.textContent = audioTime(audio.currentTime) + ' / ' + audioTime(audio.duration);
+    play.replaceChildren(voiceIcon(audio.paused || audio.ended));
+    play.setAttribute('aria-label', (audio.paused || audio.ended) ? 'Lire le message vocal' : 'Mettre en pause');
+  };
+  const fail = () => { pendingPlay = false; state.textContent = 'Lecture impossible — réessayer'; play.disabled = false; update(); };
+  const start = () => {
+    document.querySelectorAll('audio').forEach(other => { if (other !== audio) other.pause(); });
+    pendingPlay = false;
+    completed = false;
+    const promise = audio.play(); if (promise) promise.catch(fail);
+  };
+  const load = () => {
+    if (id === 'draft') { audio.load(); return; }
+    if (audio.getAttribute('src') && !audio.error) return;
+    if (!audioPending.has(id)) {
+      state.textContent = 'Chargement…'; audioPending.add(id); window.chatflow.previewAttachment(id);
+    }
+  };
+  play.addEventListener('click', () => {
+    if (audio.error || !audio.getAttribute('src')) { pendingPlay = true; audio.pause(); load(); return; }
+    if (audio.ended) { audio.currentTime = 0; start(); return; }
+    if (!audio.paused) { audio.pause(); return; }
+    start();
+  });
+  audio.addEventListener('loadedmetadata', () => { state.textContent = completed ? 'Terminé' : 'Prêt'; update(); if (pendingPlay) start(); });
+  audio.addEventListener('play', () => { state.textContent = 'Lecture'; update(); });
+  audio.addEventListener('pause', () => { state.textContent = completed || audio.ended ? 'Terminé' : 'Pause'; update(); });
+  audio.addEventListener('ended', () => {
+    // Reset the native WebView decoder as well as the controls before replay.
+    pendingPlay = false;
+    completed = true;
+    audio.pause();
+    audio.currentTime = 0;
+    audio.load();
+    state.textContent = 'Terminé';
+    update();
+  });
+  audio.addEventListener('timeupdate', update);
+  audio.addEventListener('error', fail);
+  card.addEventListener('voice-load-error', fail);
+  progress.addEventListener('input', () => {
+    if (Number.isFinite(audio.duration)) { audio.currentTime = Number(progress.value) / 100 * audio.duration; update(); }
+  });
+  if (uri) audio.src = uri;
+  else {
+    card.addEventListener('voice-visible', load, { once: true });
+    if (!voiceObserver && typeof IntersectionObserver !== 'undefined') {
+      voiceObserver = new IntersectionObserver(entries => entries.forEach(entry => {
+        if (entry.isIntersecting && entry.target.isConnected) {
+          voiceObserver.unobserve(entry.target); entry.target.dispatchEvent(new Event('voice-visible'));
+        }
+      }), { root: byId('history'), rootMargin: '150px' });
+    }
+    setTimeout(() => { if (card.isConnected) { if (voiceObserver) voiceObserver.observe(card); else load(); } }, 0);
+  }
+  return card;
+}
+
 function renderConversations() {
   const list = byId('conversations');
   const focusedId = document.activeElement.dataset.conversation;
@@ -561,7 +622,7 @@ function renderConversations() {
         ),
         element('span',
             'block truncate text-[11px] text-muted',
-            conversation.lastMessage || 'Démarrer la discussion'
+            isVoiceFilename(conversation.lastMessage) ? 'Message vocal' : (conversation.lastMessage || 'Démarrer la discussion')
         )
     );
 
@@ -667,6 +728,11 @@ function showContact(name, username, status) {
 }
 
 function selectConversation(id, name, username, status) {
+  if (id !== selectedId) {
+    if (voiceObserver) voiceObserver.disconnect();
+    document.querySelectorAll('#messages audio').forEach(audio => audio.pause());
+  }
+  if (voiceState !== 'idle' && id !== selectedId) { window.chatflow.cancelVoiceRecording(); resetVoiceControls(); }
   if (selectedId !== id) {
     if (selectedId) {
       drafts.set(selectedId, message.value);
@@ -676,9 +742,9 @@ function selectConversation(id, name, username, status) {
 
     message.value = drafts.get(id) || '';
     message.disabled = false;
-    attach.disabled = attachmentBusy;
+    attach.disabled = attachmentBusy || voiceState !== 'idle';
     voiceRecord.disabled = attachmentBusy;
-    videoRecord.disabled = attachmentBusy;
+    videoRecord.disabled = attachmentBusy || voiceState !== 'idle';
     send.disabled = pending.has(id);
 
     byId('messages').replaceChildren(
@@ -760,6 +826,8 @@ function showMessages(id, payload) {
 
   const previousTop = history.scrollTop;
 
+  const keptVoices = new Map(Array.from(list.querySelectorAll('.voice-card[data-voice-id]')).map(card => [card.dataset.voiceId, card]));
+  const playingVoices = Array.from(list.querySelectorAll('.voice-card audio')).filter(audio => !audio.paused && !audio.ended);
   list.textContent = '';
 
   if (!rows.length) {
@@ -834,14 +902,23 @@ function showMessages(id, payload) {
         window.chatflow.downloadAttachment(blobId);
       });
 
-      if (isAudio) {
+      if (isAudio && isVoiceFilename(file.filename)) {
+        const id = String(file.id);
+        bubble.append(keptVoices.get(id) || voiceCard(id, audioPreviews.get(id)));
+      } else if (isAudio) {
         const player = element('audio', 'w-full');
         player.controls = true;
-        player.preload = 'none';
+        player.preload = 'metadata';
         player.dataset.attachmentId = String(file.id);
         player.setAttribute('aria-label', 'Message vocal');
-        bubble.append(player);
-        window.chatflow.previewAttachment(String(file.id));
+        const duration = element('span', 'text-xs text-muted', 'Audio');
+        player.addEventListener('loadedmetadata', () => {
+          if (Number.isFinite(player.duration)) duration.textContent = Math.floor(player.duration / 60) + ':' + String(Math.floor(player.duration % 60)).padStart(2, '0');
+        });
+        bubble.append(player, duration, download);
+        const cached = audioPreviews.get(String(file.id));
+        if (cached) player.src = cached;
+        else if (!audioPending.has(String(file.id))) { audioPending.add(String(file.id)); window.chatflow.previewAttachment(String(file.id)); }
       } else if (isVideo) {
         const player = element('video', 'w-full rounded-lg');
         player.controls = true; player.preload = 'metadata'; player.playsInline = true;
@@ -931,6 +1008,19 @@ function showMessages(id, payload) {
     list.append(line);
   }
 
+  keptVoices.forEach(card => {
+    if (!card.isConnected) {
+      const audio = card.querySelector('audio');
+      audio.pause(); audio.removeAttribute('src'); audio.load();
+    }
+  });
+  playingVoices.forEach(audio => {
+    if (audio.isConnected && audio.paused) {
+      const playback = audio.play();
+      if (playback) playback.catch(() => audio.dispatchEvent(new Event('error')));
+    }
+  });
+  trimAudioPreviews();
   history.scrollTop = atBottom
       ? history.scrollHeight
       : previousTop;
@@ -1087,6 +1177,9 @@ window.chatflowReady = function () {
   [['attach', 'attachment'], ['voice-record', 'microphone'], ['video-record', 'camera'],
     ['audio-call', 'phone'], ['video-call', 'camera'], ['group-audio-call', 'phone'],
     ['group-video-call', 'camera']].forEach(([id, kind]) => setFunctionalIcon(byId(id), kind));
+  voiceRecord.addEventListener('click', toggleVoiceRecording);
+  byId('voice-cancel').addEventListener('click', () => { window.chatflow.cancelVoiceRecording(); resetVoiceControls(); });
+  byId('voice-send').addEventListener('click', () => { byId('voice-send').disabled = true; byId('voice-cancel').disabled = true; voiceState = 'sending'; byId('voice-draft').querySelectorAll('audio').forEach(audio => audio.pause()); window.chatflow.sendVoiceRecording(); });
   byId('search-form').addEventListener('submit', event => {
     event.preventDefault();
     window.chatflow.search(search.value.trim(), false);
@@ -1211,9 +1304,32 @@ window.showVideoAttachment = function (blobId, mime, base64) {
   player.src = 'data:' + mime + ';base64,' + base64;
 };
 
-window.showAudioAttachment = function (blobId, mime, base64) {
-  const player = document.querySelector('audio[data-attachment-id="' + CSS.escape(String(blobId)) + '"]');
-  if (player && base64) player.src = 'data:' + mime + ';base64,' + base64;
+const audioPreviews = new Map();
+const audioPending = new Set();
+function trimAudioPreviews() {
+  // A rendered player owns its file, including while paused or awaiting replay.
+  const inUse = new Set(Array.from(document.querySelectorAll('audio[src]')).map(player => player.getAttribute('src')));
+  const unused = Array.from(audioPreviews).filter(([, uri]) => !inUse.has(uri));
+  while (unused.length > 8) {
+    const [id, uri] = unused.shift();
+    audioPreviews.delete(id);
+    window.chatflow.releaseAudioPreview(uri);
+  }
+}
+window.audioPreviewFailed = function (id) {
+  audioPending.delete(String(id));
+  document.querySelectorAll('.voice-card').forEach(card => { if (card.dataset.voiceId === String(id)) card.dispatchEvent(new Event('voice-load-error')); });
+};
+window.showAudioAttachment = function (blobId, mime, uri) {
+  audioPending.delete(String(blobId));
+  if (!uri) return;
+  const previous = audioPreviews.get(String(blobId));
+  if (previous && previous !== uri) window.chatflow.releaseAudioPreview(previous);
+  audioPreviews.set(String(blobId), uri);
+  document.querySelectorAll('audio[data-attachment-id]').forEach(player => {
+    if (player.dataset.attachmentId === String(blobId) && player.getAttribute('src') !== uri) player.src = uri;
+  });
+  trimAudioPreviews();
 };
 
 window.showAttachmentPreview = function (id, mime, base64) {
@@ -1300,15 +1416,16 @@ function liveConnectionRestored() {
 
 
 window.nativeVoiceRecordingFailed = function (message) {
+  resetVoiceControls();
   voiceRecording = false;
-  voiceRecorder = null;
   setFunctionalIcon(voiceRecord, 'microphone');
   voiceRecord.title = 'Enregistrer un message vocal';
   voiceRecord.disabled = !selectedId;
-  showStatus(message || 'Échec de l’enregistrement vocal.', 'error', true);
+  showStatus(message || 'Échec de l’enregistrement vocal.', 'error');
 };
 
 window.nativeVoiceRecordingSending = function () {
+  resetVoiceControls();
   attachmentBusy = true;
   attach.disabled = true;
   voiceRecord.disabled = true;
@@ -1318,7 +1435,6 @@ window.nativeVoiceRecordingSending = function () {
 
 window.nativeVoiceRecordingFinished = function (message) {
   voiceRecording = false;
-  voiceRecorder = null;
   setFunctionalIcon(voiceRecord, 'microphone');
   voiceRecord.title = 'Enregistrer un message vocal';
   voiceRecord.disabled = !selectedId;
@@ -1328,7 +1444,6 @@ window.nativeVoiceRecordingFinished = function (message) {
 function attachmentFinished(message, successful = false) {
   attachmentBusy = false;
   voiceRecording = false;
-  voiceRecorder = null;
   setFunctionalIcon(voiceRecord, 'microphone');
   voiceRecord.title = 'Enregistrer un message vocal';
 
