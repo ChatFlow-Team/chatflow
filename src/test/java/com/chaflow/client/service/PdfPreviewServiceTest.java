@@ -169,4 +169,31 @@ class PdfPreviewServiceTest {
         } finally { service.close(); release.countDown(); }
         assertTrue(service.thumbnail(1).isCompletedExceptionally());
     }
+
+    @Test void localDraftRendersSeveralPagesAndClosesWithoutNetwork() throws Exception {
+        String data = Base64.getEncoder().encodeToString(document(3, null));
+        PdfPreviewService local = PdfPreviewService.local(data);
+        try {
+            assertEquals(3, local.page(1, 0).get(10, TimeUnit.SECONDS).pages());
+            var last = local.page(1, 2).get(10, TimeUnit.SECONDS);
+            assertEquals(3, last.pages());
+            assertNotNull(ImageIO.read(new ByteArrayInputStream(last.png())));
+            assertThrows(java.util.concurrent.ExecutionException.class,
+                    () -> local.page(1, 3).get(10, TimeUnit.SECONDS));
+        } finally { local.close(); }
+        assertTrue(local.page(1, 0).isCompletedExceptionally());
+    }
+
+    @Test void localDraftValidatesBytesAndReportsProtectedDocuments() throws Exception {
+        assertThrows(java.io.IOException.class, () -> PdfPreviewService.local("not base64"));
+        assertThrows(java.io.IOException.class, () -> PdfPreviewService.local(
+                Base64.getEncoder().encodeToString("not a PDF".getBytes())));
+        try (PdfPreviewService local = PdfPreviewService.local(
+                Base64.getEncoder().encodeToString(document(1, "secret")))) {
+            var error = assertThrows(java.util.concurrent.ExecutionException.class,
+                    () -> local.page(1, 0).get(10, TimeUnit.SECONDS));
+            assertEquals(PdfPreviewService.Failure.PROTECTED,
+                    ((PdfPreviewService.PreviewException) error.getCause()).kind());
+        }
+    }
 }

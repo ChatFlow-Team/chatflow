@@ -15,6 +15,7 @@ const drafts = new Map();
 const pending = new Set();
 // File picked for each conversation, waiting for the user to click Send.
 const staged = new Map();
+let pdfDraftRevision = 0;
 const downloading = new Set();
 
 let attachmentBusy = false;
@@ -301,8 +302,47 @@ function stageSelectedFile(file, input) {
   staged.set(selectedId, { conversationId: String(selectedId), file });
   showStatus('');
   renderStagedFile();
+  if (isStagedPdf(staged.get(selectedId))) previewStagedPdf(staged.get(selectedId));
   message.focus();
 }
+
+function isStagedPdf(item) {
+  return item && (item.file.type === 'application/pdf' || /\.pdf$/i.test(item.file.name));
+}
+
+function previewStagedPdf(item) {
+  if (attachmentBusy || item.previewLoading || voiceState !== 'idle' || videoRecording) return;
+  const requestId = String(++pdfDraftRevision);
+  item.previewId = requestId;
+  item.confirmed = false;
+  const open = () => {
+    if (staged.get(item.conversationId) !== item || selectedId !== item.conversationId) return;
+    window.chatflow.previewLocalPdf(item.file.name, item.base64, requestId, message.value);
+  };
+  if (item.base64) { open(); return; }
+  item.previewLoading = true;
+  const reader = new FileReader();
+  reader.onerror = () => { item.previewLoading = false; showStatus('Impossible de lire ce PDF.', 'error'); };
+  reader.onload = () => {
+    item.previewLoading = false;
+    const result = String(reader.result || '');
+    const separator = result.indexOf(',');
+    if (separator < 0 || !result.slice(separator + 1)) { showStatus('Impossible de lire ce PDF.', 'error'); return; }
+    item.base64 = result.slice(separator + 1);
+    open();
+  };
+  reader.readAsDataURL(item.file);
+}
+
+window.confirmStagedPdf = function (requestId, caption) {
+  const item = staged.get(selectedId);
+  if (!item || item.previewId !== requestId || attachmentBusy || pending.has(selectedId)
+      || voiceState !== 'idle' || videoRecording) return;
+  item.confirmed = true;
+  item.previewId = null; // Consume the confirmation before calling the existing send path.
+  message.value = caption;
+  byId('composer').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+};
 
 function discardStagedFile(conversationId) {
   // A removed or replaced file must not come back through the Retry button.
@@ -349,7 +389,15 @@ function renderStagedFile() {
     message.focus();
   });
 
-  panel.append(thumbnail, details, remove);
+  panel.append(thumbnail, details);
+  if (isStagedPdf(item)) {
+    const preview = element('button', 'contact-action', 'Aperçu');
+    preview.type = 'button';
+    preview.disabled = attachmentBusy;
+    preview.addEventListener('click', () => previewStagedPdf(item));
+    panel.append(preview);
+  }
+  panel.append(remove);
 }
 
 function isAllowedFile(file) {
@@ -377,7 +425,7 @@ function startAttachmentUpload(item) {
     showStatus('Impossible de lire ce fichier. Réessayez.', 'error', true);
   };
   reader.onload = () => {
-    const result = String(reader.result || '');
+    const result = item.base64 ? 'data:;base64,' + item.base64 : String(reader.result || '');
     const separator = result.indexOf(',');
     if (separator < 0) {
       attachmentBusy = false;
@@ -405,7 +453,8 @@ function startAttachmentUpload(item) {
         item.base64
     );
   };
-  reader.readAsDataURL(item.file);
+  if (item.base64) reader.onload();
+  else reader.readAsDataURL(item.file);
 }
 
 function retryAttachment() {
@@ -1254,6 +1303,8 @@ window.chatflowReady = function () {
     if (!selectedId || (!body && !file) || pending.has(selectedId)) {
       return;
     }
+
+    if (isStagedPdf(file) && !file.confirmed) { previewStagedPdf(file); return; }
 
     // Jouer le petit son d'envoi
     playSendSound();

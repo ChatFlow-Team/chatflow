@@ -65,6 +65,7 @@ public final class MessengerView {
     private final ExecutorService io;
     private final PdfPreviewService pdfPreviews;
     private PdfDocumentView pdfDocument;
+    private PdfDocumentView pdfDraftDocument;
     private final Set<Path> voicePreviews = ConcurrentHashMap.newKeySet();
     private final VoiceRecordingService voiceCapture = new VoiceRecordingService();
     private VoiceRecordingService.Clip voiceClip;
@@ -727,6 +728,20 @@ public final class MessengerView {
                 if (error != null) page.call("pdfPreviewFailed", blobId, PdfPreviewService.failure(error).getMessage());
                 else page.call("showPdfPreview", blobId, preview.pages(), preview.pngBase64());
             }));
+        }
+
+        public void previewLocalPdf(String filename, String base64, String requestId, String message) {
+            if (closed) return;
+            try {
+                PdfPreviewService local = PdfPreviewService.local(base64);
+                if (pdfDraftDocument != null) pdfDraftDocument.close();
+                pdfDraftDocument = new PdfDocumentView(page.root().getScene() == null ? null
+                        : page.root().getScene().getWindow(), local, 1, filename, message,
+                        text -> page.call("confirmStagedPdf", requestId, text));
+                pdfDraftDocument.show();
+            } catch (IOException error) {
+                status(PdfPreviewService.failure(error).getMessage());
+            }
         }
 
         public void openPdf(String blobId) {
@@ -1548,6 +1563,7 @@ public final class MessengerView {
     public Runnable detach() {
         closed = true;
         pdfPreviews.close();
+        if (pdfDraftDocument != null) { pdfDraftDocument.close(); pdfDraftDocument = null; }
         if (pdfDocument != null) { pdfDocument.close(); pdfDocument = null; }
         voiceCapture.close();
         voiceClip = null; voiceConversation = null; voiceRevision++;
