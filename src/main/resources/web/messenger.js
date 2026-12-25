@@ -13,6 +13,8 @@ const voiceRecord = byId('voice-record');
 
 const drafts = new Map();
 const pending = new Set();
+// File picked for each conversation, waiting for the user to click Send.
+const staged = new Map();
 const downloading = new Set();
 
 let attachmentBusy = false;
@@ -279,28 +281,75 @@ function showStatus(message, type = 'info', showRetry = false) {
 // TRANSFERT DES PIECES JOINTES (les fonctions manquaient dans cette version)
 // --------------------------------------------------
 
-function validateAndUploadSelectedFile(file, input) {
-  if (!selectedId) {
-    showStatus('Sélectionnez une conversation avant de joindre un fichier.', 'error', true);
-    input.value = '';
+function stageSelectedFile(file, input) {
+  // Clear the input so that the same file can be picked again after being removed.
+  input.value = '';
+  if (attachmentBusy || voiceState !== 'idle' || videoRecording) return;
+
+  let error = '';
+  if (!selectedId) error = 'Sélectionnez une conversation avant de joindre un fichier.';
+  else if (!isAllowedFile(file)) error = 'Envoi refusé : format non pris en charge. Choisissez une image, un PDF, DOC, DOCX, TXT, audio ou vidéo.';
+  else if (file.size <= 0) error = 'Le fichier est vide.';
+  else if (file.size > MAX_ATTACHMENT_SIZE) error = 'Fichier trop volumineux (maximum 12 Mo).';
+
+  if (error) {
+    showStatus(error, 'error');
     return;
   }
-  if (!isAllowedFile(file)) {
-    showStatus('Envoi refusé : format non pris en charge. Choisissez une image, un PDF, DOC, DOCX, TXT, audio ou vidéo.', 'error', true);
-    input.value = '';
-    return;
+
+  discardStagedFile(selectedId);
+  staged.set(selectedId, { conversationId: String(selectedId), file });
+  showStatus('');
+  renderStagedFile();
+  message.focus();
+}
+
+function discardStagedFile(conversationId) {
+  // A removed or replaced file must not come back through the Retry button.
+  if (failedAttachment && failedAttachment === staged.get(conversationId)) {
+    failedAttachment = null;
+    showStatus('');
   }
-  if (file.size <= 0) {
-    showStatus('Le fichier est vide.', 'error', true);
-    input.value = '';
-    return;
+  staged.delete(conversationId);
+}
+
+function renderStagedFile() {
+  const panel = byId('staged-file');
+  const item = staged.get(selectedId);
+  panel.hidden = !item;
+  panel.replaceChildren();
+  if (!item) return;
+
+  const file = item.file;
+  let thumbnail;
+  if (String(file.type).startsWith('image/')) {
+    thumbnail = element('img', 'staged-file-thumbnail');
+    thumbnail.alt = '';
+    const reader = new FileReader();
+    reader.onload = () => { thumbnail.src = String(reader.result); };
+    reader.readAsDataURL(file);
+  } else {
+    thumbnail = element('span', 'attachment-file-glyph', fileGlyph(file.name, file.type));
   }
-  if (file.size > MAX_ATTACHMENT_SIZE) {
-    showStatus('Fichier trop volumineux (maximum 12 Mo).', 'error', true);
-    input.value = '';
-    return;
-  }
-  startAttachmentUpload({ conversationId: String(selectedId), file, input });
+
+  const details = element('div', 'staged-file-details');
+  details.append(
+      element('strong', 'attachment-file-name', file.name),
+      element('span', 'attachment-file-size', formatFileSize(file.size))
+  );
+
+  const remove = element('button', 'staged-file-remove', '×');
+  remove.type = 'button';
+  remove.title = 'Retirer le fichier';
+  remove.setAttribute('aria-label', 'Retirer le fichier');
+  remove.disabled = attachmentBusy;
+  remove.addEventListener('click', () => {
+    discardStagedFile(selectedId);
+    renderStagedFile();
+    message.focus();
+  });
+
+  panel.append(thumbnail, details, remove);
 }
 
 function isAllowedFile(file) {
@@ -315,6 +364,7 @@ function startAttachmentUpload(item) {
   attach.disabled = true;
   voiceRecord.disabled = true;
   videoRecord.disabled = true;
+  renderStagedFile();
   showStatus('Préparation de « ' + item.file.name + ' »…', 'info');
 
   const reader = new FileReader();
@@ -323,6 +373,7 @@ function startAttachmentUpload(item) {
     attach.disabled = !selectedId;
     voiceRecord.disabled = !selectedId;
     videoRecord.disabled = !selectedId;
+    renderStagedFile();
     showStatus('Impossible de lire ce fichier. Réessayez.', 'error', true);
   };
   reader.onload = () => {
@@ -333,6 +384,7 @@ function startAttachmentUpload(item) {
       attach.disabled = !selectedId;
       voiceRecord.disabled = !selectedId;
       videoRecord.disabled = !selectedId;
+      renderStagedFile();
       showStatus('Format de fichier illisible.', 'error', true);
       return;
     }
@@ -342,6 +394,7 @@ function startAttachmentUpload(item) {
       attach.disabled = !selectedId;
       voiceRecord.disabled = !selectedId;
       videoRecord.disabled = !selectedId;
+      renderStagedFile();
       showStatus('Fichier trop volumineux (maximum 12 Mo).', 'error', true);
       return;
     }
@@ -356,7 +409,7 @@ function startAttachmentUpload(item) {
 }
 
 function retryAttachment() {
-  if (!failedAttachment || attachmentBusy) return;
+  if (!failedAttachment || attachmentBusy || voiceState !== 'idle' || videoRecording) return;
   startAttachmentUpload(failedAttachment);
 }
 
@@ -746,6 +799,7 @@ function selectConversation(id, name, username, status) {
     voiceRecord.disabled = attachmentBusy;
     videoRecord.disabled = attachmentBusy || voiceState !== 'idle';
     send.disabled = pending.has(id);
+    renderStagedFile();
 
     byId('messages').replaceChildren(
         element(
@@ -1195,39 +1249,40 @@ window.chatflowReady = function () {
     event.preventDefault();
 
     const body = message.value.trim();
+    const file = attachmentBusy || voiceState !== 'idle' || videoRecording ? undefined : staged.get(selectedId);
 
-    if (!selectedId || !body || pending.has(selectedId)) {
+    if (!selectedId || (!body && !file) || pending.has(selectedId)) {
       return;
     }
-
-    pending.add(selectedId);
-    send.disabled = true;
 
     // Jouer le petit son d'envoi
     playSendSound();
 
-    // Envoyer le message au serveur
-    window.chatflow.send(body);
+    // The text goes first, then the file.
+    if (body) {
+      pending.add(selectedId);
+      send.disabled = true;
+      window.chatflow.send(body);
+    }
+    if (file) startAttachmentUpload(file);
   });
 
-  // Ouvrir le sélecteur de fichiers puis démarrer réellement le transfert.
+  // Pick a file; it is only uploaded when the user clicks Send.
   attach.addEventListener('click', () => {
     if (!selectedId || attachmentBusy) return;
     attachment.click();
   });
 
-  // L'ancien code ouvrait le sélecteur mais n'écoutait jamais son événement
-  // change : aucun fichier sélectionné n'était donc envoyé.
   attachment.addEventListener('change', () => {
     const file = attachment.files && attachment.files[0];
     if (!file) return;
-    validateAndUploadSelectedFile(file, attachment);
+    stageSelectedFile(file, attachment);
   });
 
   videoAttachment.addEventListener('change', () => {
     const file = videoAttachment.files && videoAttachment.files[0];
     if (!file) return;
-    validateAndUploadSelectedFile(file, videoAttachment);
+    stageSelectedFile(file, videoAttachment);
   });
 
   byId('audio-call').addEventListener('click', () => window.chatflow.startCall('AUDIO'));
@@ -1427,6 +1482,8 @@ window.nativeVoiceRecordingFailed = function (message) {
 window.nativeVoiceRecordingSending = function () {
   resetVoiceControls();
   attachmentBusy = true;
+  failedAttachment = null;
+  renderStagedFile();
   attach.disabled = true;
   voiceRecord.disabled = true;
   videoRecord.disabled = true;
@@ -1453,6 +1510,10 @@ function attachmentFinished(message, successful = false) {
 
   if (successful) {
     // Envoi réussi
+    // Voice and video recordings are not staged, so only drop the file that was sent.
+    for (const [conversationId, item] of staged) {
+      if (item === failedAttachment) staged.delete(conversationId);
+    }
     failedAttachment = null;
     attachment.value = '';
     videoAttachment.value = '';
@@ -1463,6 +1524,7 @@ function attachmentFinished(message, successful = false) {
     // Envoi échoué : garder le fichier pour réessayer
     showStatus(message, 'error', true);
   }
+  renderStagedFile();
 }
 
 // --------------------------------------------------
