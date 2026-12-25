@@ -102,7 +102,9 @@ public final class MessengerView {
     private Stage groupCallStage;
     private Label groupCallStateLabel;
     private Label groupCallParticipantsLabel;
-    private int groupCallParticipantCount = 0;
+    private final Set<Long> groupParticipants = new LinkedHashSet<>();
+    private final Map<Long, String> groupParticipantNames = new java.util.LinkedHashMap<>();
+    private final Map<Long, String> groupMediaStates = new java.util.LinkedHashMap<>();
     private final Map<Long, CallMediaSession> groupMediaSessions = new ConcurrentHashMap<>();
     private final Map<Long, List<String>> pendingGroupSignals = new ConcurrentHashMap<>();
     private final Map<Long, CallSignalSender> groupSignalSenders = new ConcurrentHashMap<>();
@@ -208,25 +210,33 @@ public final class MessengerView {
             }
             case "GROUP_CALL_PARTICIPANT_JOINED" -> {
                 if (event.get("data") instanceof Map<?, ?> data) onUi(() -> {
+                    Map<?, ?> call = groupCallData(data);
+                    if (number(call, "callId") != activeGroupCallId || groupCallStage == null) return;
                     long joinedId = number(data, "userId");
-                    groupCallParticipantCount = Math.min(10, groupCallParticipantCount + 1);
+                    if (joinedId <= 0) return;
+                    groupParticipants.add(joinedId);
                     updateGroupCallParticipants();
+                    if (!groupParticipantNames.containsKey(joinedId)) loadGroupParticipantNames();
                     updateGroupCallState("Un participant a rejoint l’appel.");
-                    if (activeGroupCallId > 0 && joinedId > 0 && joinedId != account.userId())
-                        startGroupPeer(joinedId);
+                    if (joinedId != account.userId()) startGroupPeer(joinedId);
                 });
             }
             case "GROUP_CALL_PARTICIPANT_LEFT" -> {
                 if (event.get("data") instanceof Map<?, ?> data) onUi(() -> {
-                    groupCallParticipantCount = Math.max(0, groupCallParticipantCount - 1);
+                    if (number(groupCallData(data), "callId") != activeGroupCallId) return;
+                    long leftId = number(data, "userId");
+                    groupParticipants.remove(leftId);
+                    groupMediaStates.remove(leftId);
+                    closeGroupPeer(leftId);
                     updateGroupCallParticipants();
                     updateGroupCallState("Un participant a quitté l’appel.");
-                    long leftId = number(data, "userId");
-                    closeGroupPeer(leftId);
                 });
             }
             case "GROUP_CALL_ENDED" -> {
-                if (event.get("data") instanceof Map<?, ?> data) onUi(() -> finishGroupCall("L’appel de groupe est terminé."));
+                if (event.get("data") instanceof Map<?, ?> data) onUi(() -> {
+                    if (number(groupCallData(data), "callId") == activeGroupCallId)
+                        finishGroupCall("L’appel de groupe est terminé.");
+                });
             }
             case "GROUP_CALL_SIGNAL" -> {
                 if (event.get("data") instanceof Map<?, ?> data) onUi(() -> receiveGroupSignal(data));
@@ -909,7 +919,6 @@ public final class MessengerView {
                         activeGroupCallConversationId = conversationId;
                         activeGroupCallCreatorId = number(result, "createdBy");
                         activeGroupCallType = type;
-                        groupCallParticipantCount = Math.max(1, (int) number(result, "participantCount"));
                         openGroupCallWindow("Appel de groupe créé. En attente des participants…");
                         startGroupMedia(result);
                     });
@@ -940,7 +949,6 @@ public final class MessengerView {
                         activeGroupCallConversationId = number(result, "conversationId");
                         activeGroupCallCreatorId = number(result, "createdBy");
                         activeGroupCallType = text(result, "type");
-                        groupCallParticipantCount = Math.max(1, (int) number(result, "participantCount"));
                         openGroupCallWindow("Vous avez rejoint la salle de groupe.");
                         startGroupMedia(result);
                     });
@@ -986,8 +994,10 @@ public final class MessengerView {
         ButtonType decline = new ButtonType("Refuser");
         invitation.getButtonTypes().setAll(join, decline);
         if (page.root().getScene() != null) invitation.initOwner(page.root().getScene().getWindow());
-        if (invitation.showAndWait().orElse(decline) == join) new Actions().acceptGroupCall(Long.toString(id));
-        else { new Actions().declineGroupCall(Long.toString(id)); activeGroupCallId = -1; }
+        ButtonType answer = invitation.showAndWait().orElse(decline);
+        if (activeGroupCallId != id || closed) return;
+        if (answer == join) new Actions().acceptGroupCall(Long.toString(id));
+        else { new Actions().declineGroupCall(Long.toString(id)); activeGroupCallId = -1; pendingGroupSignals.clear(); }
     }
 
     private void openGroupCallWindow(String message) {
@@ -997,11 +1007,12 @@ public final class MessengerView {
         groupCallStateLabel.setWrapText(true);
         Label title = new Label("Appel " + ("VIDEO".equalsIgnoreCase(activeGroupCallType) ? "vidéo" : "audio") + " de groupe");
         title.setStyle("-fx-font-size: 23px; -fx-font-weight: 800; -fx-text-fill: #191b32;");
-        groupCallParticipantsLabel = new Label("●  " + groupCallParticipantCount + " participant(s) connecté(s) · 10 maximum");
+        groupCallParticipantsLabel = new Label("Présence dans l’appel…");
         groupCallParticipantsLabel.setStyle("-fx-background-color: #eee9ff; -fx-text-fill: #6042ce; -fx-font-size: 13px; -fx-font-weight: bold; -fx-padding: 10 16; -fx-background-radius: 18;");
-        Label conversation = new Label("Salon de groupe · " + activeGroupCallConversationId);
+        Label conversation = new Label(conversations.stream().filter(row -> number(row, "id") == activeGroupCallConversationId)
+                .map(row -> text(row, "displayName")).findFirst().orElse("Appel de groupe"));
         conversation.setStyle("-fx-text-fill: #65627a; -fx-font-size: 12px;");
-        Label mediaNotice = new Label("Votre audio et votre vidéo sont connectés directement aux autres participants.");
+        Label mediaNotice = new Label("La présence dans l’appel et la connexion média WebRTC sont indiquées séparément sur chaque carte.");
         mediaNotice.setWrapText(true);
         groupVideoGrid = new FlowPane(12, 12);
         groupVideoGrid.setPrefWrapLength(650);
@@ -1024,14 +1035,25 @@ public final class MessengerView {
         leave.setStyle("-fx-background-color: #fff0ef; -fx-text-fill: #b42318; -fx-font-weight: bold; -fx-background-radius: 12; -fx-padding: 11 16;");
         end.setStyle("-fx-background-color: #b42318; -fx-text-fill: white; -fx-font-weight: bold; -fx-background-radius: 12; -fx-padding: 11 16;");
         HBox controls = new HBox(10, groupMuteButton, groupCameraButton, leave, end); controls.setAlignment(Pos.CENTER);
+        javafx.scene.control.ScrollPane participants = new javafx.scene.control.ScrollPane(groupVideoGrid);
+        participants.setFitToWidth(true);
+        participants.setMinHeight(180);
+        participants.setStyle("-fx-background-color: transparent; -fx-background: #f5f3fb;");
+        groupVideoGrid.prefWrapLengthProperty().bind(participants.widthProperty().subtract(32));
+        VBox.setVgrow(participants, javafx.scene.layout.Priority.ALWAYS);
         VBox content = new VBox(16, title, conversation, groupCallParticipantsLabel,
-                groupCallStateLabel, mediaNotice, groupVideoGrid, controls);
+                groupCallStateLabel, mediaNotice, participants, controls);
+        content.getStyleClass().add("group-call");
         content.setAlignment(Pos.CENTER); content.setPadding(new Insets(30));
         content.setStyle("-fx-background-color: linear-gradient(to bottom right, #ffffff, #f5f2ff);");
         groupCallStage = new Stage();
         if (page.root().getScene() != null) groupCallStage.initOwner(page.root().getScene().getWindow());
         groupCallStage.setTitle("ChatFlow · Appel de groupe");
-        groupCallStage.setScene(new Scene(content, 760, groupVideoEnabled ? 620 : 420));
+        Scene scene = new Scene(content, 860, 680);
+        scene.getStylesheets().add(getClass().getResource("/com/chaflow/client/calls.css").toExternalForm());
+        groupCallStage.setScene(scene);
+        groupCallStage.setMinWidth(740);
+        groupCallStage.setMinHeight(520);
         groupCallStage.setOnCloseRequest(e -> { e.consume(); new Actions().leaveGroupCall(); });
         groupCallStage.show();
     }
@@ -1039,15 +1061,19 @@ public final class MessengerView {
     /** Build a small WebRTC mesh: one authenticated peer connection per remote participant. */
     private void startGroupMedia(Map<String, Object> call) {
         groupVideoEnabled = "VIDEO".equalsIgnoreCase(activeGroupCallType);
-        if (groupVideoEnabled && groupCallStage != null) groupCallStage.setHeight(620);
+        groupParticipants.add(account.userId());
+        loadGroupParticipantNames();
         Object participants = call.get("participants");
         if (participants instanceof List<?> ids) {
             for (Object value : ids) {
                 long participantId = value instanceof Number n ? n.longValue() : parseLong(value);
+                if (participantId > 0) groupParticipants.add(participantId);
                 if (participantId > 0 && participantId != account.userId()) startGroupPeer(participantId);
             }
         }
-        updateGroupCallState("Microphone prêt. Recherche des autres participants…");
+        updateGroupCallParticipants();
+        updateGroupMicrophoneButton();
+        updateGroupCallState("Présence confirmée dans l’appel. Connexion des médias en cours…");
     }
 
     private void startGroupPeer(long remoteUserId) {
@@ -1055,6 +1081,8 @@ public final class MessengerView {
         long callId = activeGroupCallId;
         if (callId <= 0 || remoteUserId <= 0 || remoteUserId == account.userId()
                 || groupMediaSessions.containsKey(remoteUserId) || !groupPeersStarting.add(remoteUserId)) return;
+        groupMediaStates.put(remoteUserId, "Connexion média en cours…");
+        updateGroupCallParticipants();
         boolean video = groupVideoEnabled;
         CallSignalSender sender = new CallSignalSender(id -> !closed && activeGroupCallId == id,
                 (id, type, payload) -> chat.signalGroupCall(account.token(), id, remoteUserId, type, payload),
@@ -1069,15 +1097,20 @@ public final class MessengerView {
                 boolean polite = account.userId() > remoteUserId;
                 voiceCapture.released().get(5, java.util.concurrent.TimeUnit.SECONDS);
                 created = new CallMediaSession(video, polite, payload -> sender.send(callId, payload), state -> onUi(() -> {
-                    if (activeGroupCallId == callId)
-                        updateGroupCallState("Participant " + remoteUserId + " · " + mediaState(state));
+                    if (activeGroupCallId == callId && groupSignalSenders.get(remoteUserId) == sender) {
+                        groupMediaStates.put(remoteUserId, "WebRTC : " + mediaState(state));
+                        updateGroupCallParticipants();
+                    }
                 }));
             } catch (Exception error) {
                 if (groupSignalSenders.remove(remoteUserId, sender)) groupPeersStarting.remove(remoteUserId);
                 sender.close();
                 onUi(() -> {
-                    if (activeGroupCallId == callId)
+                    if (activeGroupCallId == callId && groupParticipants.contains(remoteUserId)) {
+                        groupMediaStates.put(remoteUserId, "Média indisponible");
+                        updateGroupCallParticipants();
                         updateGroupCallState("Microphone/caméra indisponible : " + errorMessage(error));
+                    }
                 });
                 return;
             }
@@ -1101,23 +1134,7 @@ public final class MessengerView {
                     updateGroupCallState("Initialisation WebRTC impossible : " + errorMessage(error));
                     return;
                 }
-                if (groupVideoGrid == null) return;
-                if (video) {
-                    if (groupVideoGrid.getChildren().isEmpty()) {
-                        VBox local = new VBox(6, new Label("Vous"), created.localPreview());
-                        local.setAlignment(Pos.CENTER);
-                        groupVideoGrid.getChildren().add(local);
-                    }
-                    VBox remote = new VBox(6, new Label("Participant " + remoteUserId), created.remoteVideo());
-                    remote.setAlignment(Pos.CENTER);
-                    remote.setPrefSize(300, 210);
-                    groupVideoGrid.getChildren().add(remote);
-                } else {
-                    Label participant = new Label("Participant " + remoteUserId + " · audio connecté");
-                    participant.setStyle("-fx-padding: 12; -fx-background-color: #e8f4ee; -fx-background-radius: 10;");
-                    groupVideoGrid.getChildren().add(participant);
-                }
-                updateGroupCallState("Connexion WebRTC établie pour le participant " + remoteUserId + ".");
+                updateGroupCallParticipants();
             });
         });
     }
@@ -1134,7 +1151,7 @@ public final class MessengerView {
         } else {
             List<String> queue = pendingGroupSignals.computeIfAbsent(fromUserId, ignored -> new ArrayList<>());
             synchronized (queue) { if (queue.size() < 128) queue.add(payload); }
-            startGroupPeer(fromUserId);
+            if (groupCallStage != null && groupParticipants.contains(fromUserId)) startGroupPeer(fromUserId);
         }
     }
 
@@ -1146,13 +1163,8 @@ public final class MessengerView {
         pendingGroupSignals.remove(userId);
         groupPeersStarting.remove(userId);
         if (session != null) io.submit(() -> { try { session.close(); } catch (Exception ignored) { } });
-        if (groupVideoGrid != null) {
-            groupVideoGrid.getChildren().removeIf(node -> node instanceof VBox box
-                    && !box.getChildren().isEmpty() && box.getChildren().get(0) instanceof Label label
-                    && label.getText().equals("Participant " + userId));
-            groupVideoGrid.getChildren().removeIf(node -> node instanceof Label label
-                    && label.getText().startsWith("Participant " + userId));
-        }
+        updateGroupCallParticipants();
+        updateGroupMicrophoneButton();
     }
 
     private void toggleGroupMicrophone() {
@@ -1186,6 +1198,7 @@ public final class MessengerView {
                 : enabled == 0 ? "🔇 Micro coupé" : "Micro : état partiel";
         groupMuteButton.setText(text);
         groupMuteButton.setAccessibleText(text);
+        updateGroupCallParticipants();
     }
 
     private void toggleGroupCamera() {
@@ -1205,9 +1218,69 @@ public final class MessengerView {
         if (groupCallStateLabel != null) groupCallStateLabel.setText(message);
     }
 
+    private static Map<?, ?> groupCallData(Map<?, ?> data) {
+        return data.get("call") instanceof Map<?, ?> call ? call : data;
+    }
+
+    private void loadGroupParticipantNames() {
+        long callId = activeGroupCallId;
+        long conversation = activeGroupCallConversationId;
+        run(() -> {
+            try {
+                List<Map<String, Object>> members = chat.groupMembers(account.token(), conversation);
+                onUi(() -> {
+                    if (activeGroupCallId != callId) return;
+                    for (Map<String, Object> member : members) {
+                        String name = text(member, "displayName");
+                        if (name.isBlank()) name = text(member, "username");
+                        if (!name.isBlank()) groupParticipantNames.put(number(member, "id"), name);
+                    }
+                    updateGroupCallParticipants();
+                });
+            } catch (Exception error) {
+                onUi(() -> {
+                    if (activeGroupCallId == callId)
+                        updateGroupCallState("Identités des participants indisponibles : " + errorMessage(error));
+                });
+            }
+        });
+    }
+
     private void updateGroupCallParticipants() {
         if (groupCallParticipantsLabel != null)
-            groupCallParticipantsLabel.setText("Participants connectés : " + groupCallParticipantCount + "/10");
+            groupCallParticipantsLabel.setText(groupParticipants.size() + " présent(s) dans l’appel · 10 maximum");
+        if (groupVideoGrid == null) return;
+        groupVideoGrid.getChildren().clear();
+        CallMediaSession local = groupMediaSessions.values().stream().findFirst().orElse(null);
+        for (long id : groupParticipants) {
+            boolean self = id == account.userId();
+            String name = self ? account.displayName() : groupParticipantNames.getOrDefault(id, "Identité en cours de chargement");
+            Label avatar = new Label(self || groupParticipantNames.containsKey(id) ? initials(name) : "…");
+            avatar.getStyleClass().add("group-participant-avatar");
+            Label identity = new Label(name + (self ? " · Vous" : ""));
+            identity.setWrapText(true);
+            identity.getStyleClass().add("group-participant-name");
+            Label presence = new Label("Présent dans l’appel");
+            String state = self ? (groupMediaSessions.isEmpty() ? "Média : en attente d’un interlocuteur"
+                    : groupMuteButton == null ? "Média local" : groupMuteButton.getText())
+                    : groupMediaStates.getOrDefault(id, "WebRTC : en attente");
+            Label media = new Label(state);
+            media.setWrapText(true);
+            media.getStyleClass().add("group-participant-media");
+            VBox card = new VBox(8, avatar, identity, presence, media);
+            card.setAlignment(Pos.CENTER);
+            card.getStyleClass().add("group-participant");
+            CallMediaSession session = self ? local : groupMediaSessions.get(id);
+            if (groupVideoEnabled && session != null) {
+                var video = self ? session.localPreview() : session.remoteVideo();
+                if (video.getParent() instanceof javafx.scene.layout.Pane previous) previous.getChildren().remove(video);
+                video.setMinSize(0, 0);
+                video.setPrefSize(280, 158);
+                video.setMaxSize(280, 158);
+                card.getChildren().add(video);
+            }
+            groupVideoGrid.getChildren().add(card);
+        }
     }
 
     private void finishGroupCall(String message) {
@@ -1222,7 +1295,8 @@ public final class MessengerView {
         groupVideoGrid = null;
         groupVideoEnabled = false;
         activeGroupCallId = -1; activeGroupCallConversationId = -1; activeGroupCallCreatorId = -1;
-        groupCallParticipantCount = 0; groupCallParticipantsLabel = null;
+        groupParticipants.clear(); groupParticipantNames.clear(); groupMediaStates.clear();
+        groupCallParticipantsLabel = null;
         groupMuteButton = null; groupCameraButton = null; groupMicrophoneEnabled = true; groupCameraActive = true;
         if (groupCallStage != null) { groupCallStage.setOnCloseRequest(null); groupCallStage.close(); groupCallStage = null; }
         groupCallStateLabel = null;
