@@ -1012,8 +1012,6 @@ public final class MessengerView {
         Label conversation = new Label(conversations.stream().filter(row -> number(row, "id") == activeGroupCallConversationId)
                 .map(row -> text(row, "displayName")).findFirst().orElse("Appel de groupe"));
         conversation.setStyle("-fx-text-fill: #65627a; -fx-font-size: 12px;");
-        Label mediaNotice = new Label("La présence dans l’appel et la connexion média WebRTC sont indiquées séparément sur chaque carte.");
-        mediaNotice.setWrapText(true);
         groupVideoGrid = new FlowPane(12, 12);
         groupVideoGrid.setPrefWrapLength(650);
         groupVideoGrid.setAlignment(Pos.CENTER);
@@ -1042,7 +1040,7 @@ public final class MessengerView {
         groupVideoGrid.prefWrapLengthProperty().bind(participants.widthProperty().subtract(32));
         VBox.setVgrow(participants, javafx.scene.layout.Priority.ALWAYS);
         VBox content = new VBox(16, title, conversation, groupCallParticipantsLabel,
-                groupCallStateLabel, mediaNotice, participants, controls);
+                groupCallStateLabel, participants, controls);
         content.getStyleClass().add("group-call");
         content.setAlignment(Pos.CENTER); content.setPadding(new Insets(30));
         content.setStyle("-fx-background-color: linear-gradient(to bottom right, #ffffff, #f5f2ff);");
@@ -1073,7 +1071,7 @@ public final class MessengerView {
         }
         updateGroupCallParticipants();
         updateGroupMicrophoneButton();
-        updateGroupCallState("Présence confirmée dans l’appel. Connexion des médias en cours…");
+        updateGroupCallState("Connexion en cours");
     }
 
     private void startGroupPeer(long remoteUserId) {
@@ -1081,13 +1079,13 @@ public final class MessengerView {
         long callId = activeGroupCallId;
         if (callId <= 0 || remoteUserId <= 0 || remoteUserId == account.userId()
                 || groupMediaSessions.containsKey(remoteUserId) || !groupPeersStarting.add(remoteUserId)) return;
-        groupMediaStates.put(remoteUserId, "Connexion média en cours…");
+        groupMediaStates.put(remoteUserId, "Connexion en cours");
         updateGroupCallParticipants();
         boolean video = groupVideoEnabled;
         CallSignalSender sender = new CallSignalSender(id -> !closed && activeGroupCallId == id,
                 (id, type, payload) -> chat.signalGroupCall(account.token(), id, remoteUserId, type, payload),
                 (id, error) -> onUi(() -> {
-                    if (activeGroupCallId == id) updateGroupCallState("Signalisation WebRTC impossible : " + errorMessage(error));
+                    if (activeGroupCallId == id) updateGroupCallState("Échec de connexion : " + errorMessage(error));
                 }));
         groupSignalSenders.put(remoteUserId, sender);
         io.submit(() -> {
@@ -1098,7 +1096,7 @@ public final class MessengerView {
                 voiceCapture.released().get(5, java.util.concurrent.TimeUnit.SECONDS);
                 created = new CallMediaSession(video, polite, payload -> sender.send(callId, payload), state -> onUi(() -> {
                     if (activeGroupCallId == callId && groupSignalSenders.get(remoteUserId) == sender) {
-                        groupMediaStates.put(remoteUserId, "WebRTC : " + mediaState(state));
+                        groupMediaStates.put(remoteUserId, groupMediaLabel(state));
                         updateGroupCallParticipants();
                     }
                 }));
@@ -1107,7 +1105,7 @@ public final class MessengerView {
                 sender.close();
                 onUi(() -> {
                     if (activeGroupCallId == callId && groupParticipants.contains(remoteUserId)) {
-                        groupMediaStates.put(remoteUserId, "Média indisponible");
+                        groupMediaStates.put(remoteUserId, "Échec de connexion");
                         updateGroupCallParticipants();
                         updateGroupCallState("Microphone/caméra indisponible : " + errorMessage(error));
                     }
@@ -1131,7 +1129,7 @@ public final class MessengerView {
                 } catch (RuntimeException error) {
                     closeGroupPeer(remoteUserId);
                     io.submit(created::close);
-                    updateGroupCallState("Initialisation WebRTC impossible : " + errorMessage(error));
+                    updateGroupCallState("Échec de connexion : " + errorMessage(error));
                     return;
                 }
                 updateGroupCallParticipants();
@@ -1147,7 +1145,7 @@ public final class MessengerView {
         CallMediaSession session = groupMediaSessions.get(fromUserId);
         if (session != null) {
             try { session.receive(payload); }
-            catch (Exception error) { updateGroupCallState("Signal WebRTC invalide reçu."); }
+            catch (Exception error) { updateGroupCallState("Échec de connexion."); }
         } else {
             List<String> queue = pendingGroupSignals.computeIfAbsent(fromUserId, ignored -> new ArrayList<>());
             synchronized (queue) { if (queue.size() < 128) queue.add(payload); }
@@ -1218,6 +1216,16 @@ public final class MessengerView {
         if (groupCallStateLabel != null) groupCallStateLabel.setText(message);
     }
 
+    private static String groupMediaLabel(String state) {
+        return switch (state.toUpperCase(Locale.ROOT)) {
+            case "NEW", "CONNECTING" -> "Connexion en cours";
+            case "CONNECTED" -> "Connecté";
+            case "DISCONNECTED", "CLOSED" -> "Déconnecté";
+            case "FAILED" -> "Échec de connexion";
+            default -> "État inconnu";
+        };
+    }
+
     private static Map<?, ?> groupCallData(Map<?, ?> data) {
         return data.get("call") instanceof Map<?, ?> call ? call : data;
     }
@@ -1261,9 +1269,9 @@ public final class MessengerView {
             identity.setWrapText(true);
             identity.getStyleClass().add("group-participant-name");
             Label presence = new Label("Présent dans l’appel");
-            String state = self ? (groupMediaSessions.isEmpty() ? "Média : en attente d’un interlocuteur"
+            String state = self ? (groupMediaSessions.isEmpty() ? "Connexion en cours"
                     : groupMuteButton == null ? "Média local" : groupMuteButton.getText())
-                    : groupMediaStates.getOrDefault(id, "WebRTC : en attente");
+                    : groupMediaStates.getOrDefault(id, "Connexion en cours");
             Label media = new Label(state);
             media.setWrapText(true);
             media.getStyleClass().add("group-participant-media");
