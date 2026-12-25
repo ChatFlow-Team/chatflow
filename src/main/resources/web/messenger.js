@@ -498,6 +498,7 @@ function voiceCard(id, uri, seconds) {
   details.append(element('span', 'voice-title', 'Message vocal'), progress, times, state);
   card.append(play, details, audio);
   let pendingPlay = false;
+  let completed = false;
   const update = () => {
     progress.value = Number.isFinite(audio.duration) && audio.duration > 0 ? String(audio.currentTime / audio.duration * 100) : '0';
     progress.disabled = !Number.isFinite(audio.duration);
@@ -509,6 +510,7 @@ function voiceCard(id, uri, seconds) {
   const start = () => {
     document.querySelectorAll('audio').forEach(other => { if (other !== audio) other.pause(); });
     pendingPlay = false;
+    completed = false;
     const promise = audio.play(); if (promise) promise.catch(fail);
   };
   const load = () => {
@@ -524,10 +526,19 @@ function voiceCard(id, uri, seconds) {
     if (!audio.paused) { audio.pause(); return; }
     start();
   });
-  audio.addEventListener('loadedmetadata', () => { state.textContent = 'Prêt'; update(); if (pendingPlay) start(); });
+  audio.addEventListener('loadedmetadata', () => { state.textContent = completed ? 'Terminé' : 'Prêt'; update(); if (pendingPlay) start(); });
   audio.addEventListener('play', () => { state.textContent = 'Lecture'; update(); });
-  audio.addEventListener('pause', () => { state.textContent = audio.ended ? 'Terminé' : 'Pause'; update(); });
-  audio.addEventListener('ended', () => { state.textContent = 'Terminé'; update(); });
+  audio.addEventListener('pause', () => { state.textContent = completed || audio.ended ? 'Terminé' : 'Pause'; update(); });
+  audio.addEventListener('ended', () => {
+    // Reset the native WebView decoder as well as the controls before replay.
+    pendingPlay = false;
+    completed = true;
+    audio.pause();
+    audio.currentTime = 0;
+    audio.load();
+    state.textContent = 'Terminé';
+    update();
+  });
   audio.addEventListener('timeupdate', update);
   audio.addEventListener('error', fail);
   card.addEventListener('voice-load-error', fail);
@@ -774,6 +785,7 @@ function showMessages(id, payload) {
   const previousTop = history.scrollTop;
 
   const keptVoices = new Map(Array.from(list.querySelectorAll('.voice-card[data-voice-id]')).map(card => [card.dataset.voiceId, card]));
+  const playingVoices = Array.from(list.querySelectorAll('.voice-card audio')).filter(audio => !audio.paused && !audio.ended);
   list.textContent = '';
 
   if (!rows.length) {
@@ -922,6 +934,19 @@ function showMessages(id, payload) {
     list.append(line);
   }
 
+  keptVoices.forEach(card => {
+    if (!card.isConnected) {
+      const audio = card.querySelector('audio');
+      audio.pause(); audio.removeAttribute('src'); audio.load();
+    }
+  });
+  playingVoices.forEach(audio => {
+    if (audio.isConnected && audio.paused) {
+      const playback = audio.play();
+      if (playback) playback.catch(() => audio.dispatchEvent(new Event('error')));
+    }
+  });
+  trimAudioPreviews();
   history.scrollTop = atBottom
       ? history.scrollHeight
       : previousTop;
@@ -1204,6 +1229,16 @@ window.showVideoAttachment = function (blobId, mime, base64) {
 
 const audioPreviews = new Map();
 const audioPending = new Set();
+function trimAudioPreviews() {
+  // A rendered player owns its file, including while paused or awaiting replay.
+  const inUse = new Set(Array.from(document.querySelectorAll('audio[src]')).map(player => player.getAttribute('src')));
+  const unused = Array.from(audioPreviews).filter(([, uri]) => !inUse.has(uri));
+  while (unused.length > 8) {
+    const [id, uri] = unused.shift();
+    audioPreviews.delete(id);
+    window.chatflow.releaseAudioPreview(uri);
+  }
+}
 window.audioPreviewFailed = function (id) {
   audioPending.delete(String(id));
   document.querySelectorAll('.voice-card').forEach(card => { if (card.dataset.voiceId === String(id)) card.dispatchEvent(new Event('voice-load-error')); });
@@ -1214,13 +1249,10 @@ window.showAudioAttachment = function (blobId, mime, uri) {
   const previous = audioPreviews.get(String(blobId));
   if (previous && previous !== uri) window.chatflow.releaseAudioPreview(previous);
   audioPreviews.set(String(blobId), uri);
-  while (audioPreviews.size > 8) {
-    const key = audioPreviews.keys().next().value;
-    window.chatflow.releaseAudioPreview(audioPreviews.get(key)); audioPreviews.delete(key);
-  }
   document.querySelectorAll('audio[data-attachment-id]').forEach(player => {
-    if (player.dataset.attachmentId === String(blobId)) player.src = uri;
+    if (player.dataset.attachmentId === String(blobId) && player.getAttribute('src') !== uri) player.src = uri;
   });
+  trimAudioPreviews();
 };
 
 window.showAttachmentPreview = function (id, mime, base64) {
