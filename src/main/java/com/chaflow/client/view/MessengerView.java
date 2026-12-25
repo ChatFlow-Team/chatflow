@@ -105,6 +105,7 @@ public final class MessengerView {
     private int groupCallParticipantCount = 0;
     private final Map<Long, CallMediaSession> groupMediaSessions = new ConcurrentHashMap<>();
     private final Map<Long, List<String>> pendingGroupSignals = new ConcurrentHashMap<>();
+    private final Map<Long, CallSignalSender> groupSignalSenders = new ConcurrentHashMap<>();
     private final Set<Long> groupPeersStarting = ConcurrentHashMap.newKeySet();
     private FlowPane groupVideoGrid;
     private boolean groupVideoEnabled;
@@ -1055,51 +1056,52 @@ public final class MessengerView {
         if (callId <= 0 || remoteUserId <= 0 || remoteUserId == account.userId()
                 || groupMediaSessions.containsKey(remoteUserId) || !groupPeersStarting.add(remoteUserId)) return;
         boolean video = groupVideoEnabled;
+        CallSignalSender sender = new CallSignalSender(id -> !closed && activeGroupCallId == id,
+                (id, type, payload) -> chat.signalGroupCall(account.token(), id, remoteUserId, type, payload),
+                (id, error) -> onUi(() -> {
+                    if (activeGroupCallId == id) updateGroupCallState("Signalisation WebRTC impossible : " + errorMessage(error));
+                }));
+        groupSignalSenders.put(remoteUserId, sender);
         io.submit(() -> {
             CallMediaSession created;
             try {
                 // Stable tie-breaker prevents both ends of a mesh pair from being impolite.
                 boolean polite = account.userId() > remoteUserId;
                 voiceCapture.released().get(5, java.util.concurrent.TimeUnit.SECONDS);
-                created = new CallMediaSession(video, polite, payload -> io.submit(() -> {
-                    try {
-                        chat.signalGroupCall(account.token(), callId, remoteUserId,
-                                CallMediaSession.signalType(payload), payload);
-                    } catch (Exception error) {
-                        onUi(() -> {
-                            if (activeGroupCallId == callId)
-                                updateGroupCallState("Signalisation avec un participant impossible : " + errorMessage(error));
-                        });
-                    }
-                }), state -> onUi(() -> {
+                created = new CallMediaSession(video, polite, payload -> sender.send(callId, payload), state -> onUi(() -> {
                     if (activeGroupCallId == callId)
                         updateGroupCallState("Participant " + remoteUserId + " · " + mediaState(state));
                 }));
             } catch (Exception error) {
-                groupPeersStarting.remove(remoteUserId);
+                if (groupSignalSenders.remove(remoteUserId, sender)) groupPeersStarting.remove(remoteUserId);
+                sender.close();
                 onUi(() -> {
                     if (activeGroupCallId == callId)
                         updateGroupCallState("Microphone/caméra indisponible : " + errorMessage(error));
                 });
                 return;
             }
-            if (closed || activeGroupCallId != callId || !groupPeersStarting.contains(remoteUserId)) {
-                groupPeersStarting.remove(remoteUserId);
-                created.close();
-                return;
-            }
-            try {
-                created.setMicrophoneEnabled(groupMicrophoneEnabled);
-                if (video) created.setCameraEnabled(groupCameraActive);
-            } catch (RuntimeException mediaControlError) {
-                CALL_LOG.log(System.Logger.Level.WARNING, "Could not apply group media state", mediaControlError);
-            }
-            groupMediaSessions.put(remoteUserId, created);
-            groupPeersStarting.remove(remoteUserId);
-            List<String> waiting = pendingGroupSignals.remove(remoteUserId);
-            if (waiting != null) waiting.forEach(created::receive);
-            onUi(() -> {
-                if (activeGroupCallId != callId || groupVideoGrid == null) return;
+            Platform.runLater(() -> {
+                if (closed || activeGroupCallId != callId || groupSignalSenders.get(remoteUserId) != sender
+                        || !groupPeersStarting.remove(remoteUserId)) {
+                    sender.close();
+                    io.submit(created::close);
+                    return;
+                }
+                try {
+                    created.setMicrophoneEnabled(groupMicrophoneEnabled);
+                    if (video) created.setCameraEnabled(groupCameraActive);
+                    groupMediaSessions.put(remoteUserId, created);
+                    List<String> waiting = pendingGroupSignals.remove(remoteUserId);
+                    if (waiting != null) waiting.forEach(created::receive);
+                    updateGroupMicrophoneButton();
+                } catch (RuntimeException error) {
+                    closeGroupPeer(remoteUserId);
+                    io.submit(created::close);
+                    updateGroupCallState("Initialisation WebRTC impossible : " + errorMessage(error));
+                    return;
+                }
+                if (groupVideoGrid == null) return;
                 if (video) {
                     if (groupVideoGrid.getChildren().isEmpty()) {
                         VBox local = new VBox(6, new Label("Vous"), created.localPreview());
@@ -1138,6 +1140,8 @@ public final class MessengerView {
 
     private void closeGroupPeer(long userId) {
         if (userId <= 0) return;
+        CallSignalSender sender = groupSignalSenders.remove(userId);
+        if (sender != null) sender.close();
         CallMediaSession session = groupMediaSessions.remove(userId);
         pendingGroupSignals.remove(userId);
         groupPeersStarting.remove(userId);
@@ -1153,14 +1157,35 @@ public final class MessengerView {
 
     private void toggleGroupMicrophone() {
         boolean enabled = !groupMicrophoneEnabled;
+        Map<CallMediaSession, Boolean> before = new java.util.LinkedHashMap<>();
+        groupMediaSessions.values().forEach(session -> before.put(session, session.isMicrophoneEnabled()));
         try {
-            for (CallMediaSession session : groupMediaSessions.values()) session.setMicrophoneEnabled(enabled);
+            for (CallMediaSession session : before.keySet()) {
+                session.setMicrophoneEnabled(enabled);
+                if (session.isMicrophoneEnabled() != enabled) throw new IllegalStateException("Piste audio indisponible.");
+            }
             groupMicrophoneEnabled = enabled;
-            if (groupMuteButton != null) groupMuteButton.setText(enabled ? "🎙 Micro activé" : "🔇 Micro coupé");
             updateGroupCallState(enabled ? "Votre microphone est activé." : "Votre microphone est coupé.");
         } catch (RuntimeException error) {
+            before.forEach((session, previous) -> {
+                try { session.setMicrophoneEnabled(previous); }
+                catch (RuntimeException rollback) { error.addSuppressed(rollback); }
+            });
+            CALL_LOG.log(System.Logger.Level.WARNING, "Group microphone control failed", error);
             updateGroupCallState("Impossible de modifier le microphone : " + errorMessage(error));
         }
+        updateGroupMicrophoneButton();
+    }
+
+    private void updateGroupMicrophoneButton() {
+        if (groupMuteButton == null) return;
+        long enabled = groupMediaSessions.values().stream().filter(CallMediaSession::isMicrophoneEnabled).count();
+        String text = groupMediaSessions.isEmpty()
+                ? (groupMicrophoneEnabled ? "Micro activé à la connexion" : "Micro coupé à la connexion")
+                : enabled == groupMediaSessions.size() ? "🎙 Micro activé"
+                : enabled == 0 ? "🔇 Micro coupé" : "Micro : état partiel";
+        groupMuteButton.setText(text);
+        groupMuteButton.setAccessibleText(text);
     }
 
     private void toggleGroupCamera() {
@@ -1190,6 +1215,8 @@ public final class MessengerView {
             CallMediaSession session = groupMediaSessions.remove(entry.getKey());
             if (session != null) io.submit(() -> { try { session.close(); } catch (Exception ignored) { } });
         }
+        groupSignalSenders.values().forEach(CallSignalSender::close);
+        groupSignalSenders.clear();
         pendingGroupSignals.clear();
         groupPeersStarting.clear();
         groupVideoGrid = null;
@@ -1561,6 +1588,7 @@ public final class MessengerView {
 
     /** Stops delivering UI updates and returns the socket cleanup for a background thread. */
     public Runnable detach() {
+        if (activeGroupCallId > 0) finishGroupCall("Session fermée.");
         closed = true;
         pdfPreviews.close();
         if (pdfDraftDocument != null) { pdfDraftDocument.close(); pdfDraftDocument = null; }

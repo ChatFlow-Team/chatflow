@@ -1,6 +1,7 @@
 package com.chaflow.client.service;
 
 import dev.onvoid.webrtc.client.Peer;
+import dev.onvoid.webrtc.client.LocalTrack;
 import dev.onvoid.webrtc.client.PeerOptions;
 import dev.onvoid.webrtc.client.SignalMessage;
 import dev.onvoid.webrtc.client.WebRtc;
@@ -20,8 +21,8 @@ public final class CallMediaSession implements AutoCloseable {
     private final VideoView remoteVideo = new VideoView();
     private final VideoView localPreview = new VideoView();
     private final Consumer<String> signalSender;
-    private final Object microphoneTrack;
-    private final Object cameraTrack;
+    private final LocalTrack microphoneTrack;
+    private final LocalTrack cameraTrack;
     private volatile boolean closed;
     private Subscription statistics;
     private static final System.Logger LOG = System.getLogger("com.chaflow.calls.media");
@@ -102,20 +103,16 @@ public final class CallMediaSession implements AutoCloseable {
     public VideoView localPreview() { return localPreview; }
 
     /** Enables/disables the local microphone without renegotiating the peer connection. */
-    public void setMicrophoneEnabled(boolean enabled) { setTrackEnabled(microphoneTrack, enabled); }
+    public void setMicrophoneEnabled(boolean enabled) { microphoneTrack.setEnabled(enabled); }
 
     /** Enables/disables the local camera; audio-only sessions have no camera track. */
     public void setCameraEnabled(boolean enabled) {
         if (cameraTrack == null) throw new IllegalStateException("Cette session ne contient pas de caméra.");
-        setTrackEnabled(cameraTrack, enabled);
+        cameraTrack.setEnabled(enabled);
     }
 
-    private static void setTrackEnabled(Object track, boolean enabled) {
-        try {
-            track.getClass().getMethod("setEnabled", boolean.class).invoke(track, enabled);
-        } catch (ReflectiveOperationException error) {
-            throw new IllegalStateException("Le moteur WebRTC ne permet pas de modifier l’état de cette piste.", error);
-        }
+    public boolean isMicrophoneEnabled() {
+        return !closed && !microphoneTrack.isEnded() && microphoneTrack.isEnabled();
     }
 
     /** Accepts only the JSON signaling messages emitted by webrtc-java. */
