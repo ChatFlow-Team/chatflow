@@ -704,7 +704,10 @@ public final class MessengerView {
         public void releaseAudioPreview(String uri) {
             run(() -> {
                 Path path = Path.of(java.net.URI.create(uri));
-                if (voicePreviews.remove(path)) Files.deleteIfExists(path);
+                if (voicePreviews.contains(path)) {
+                    Files.deleteIfExists(path);
+                    voicePreviews.remove(path);
+                }
             });
         }
 
