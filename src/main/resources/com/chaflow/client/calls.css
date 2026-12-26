@@ -21,6 +21,7 @@
 .call-window .hangup:hover { -fx-background-color:#b2223a; }
 .call-window .hangup:focused { -fx-border-color:white; -fx-border-radius:24; -fx-border-width:2; }
 .call-window .hangup:disabled { -fx-opacity:.5; }
+.call-window .camera-picker { -fx-background-color:#eee9ff; -fx-text-fill:#6042ce; -fx-background-radius:12; -fx-padding:12 16; -fx-font-weight:bold; -fx-cursor:hand; }
 .call-footer { -fx-alignment:center; -fx-padding:20 0 0 0; }
 
 /* Group roster uses the same identity badges and violet palette as private calls. */

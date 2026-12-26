@@ -31,6 +31,7 @@ Les journaux associent `call=...` à `media=...`, un numéro de session local, p
 - `queueMs` / `transportMs` : attente de l'envoi dans sa file dédiée et durée de la requête.
 - `timeout phase=connect/response` : distinguer l'accès au serveur de son délai de réponse.
 - `local video track submitted`, `onTrack kind=video/audio`, première frame locale/distante, totaux des callbacks vidéo.
+- La sélection de caméra préfère un périphérique dont le transport est connu (USB/HDMI/sans fil), puis utilise le premier périphérique si tous les transports sont inconnus. Si plusieurs caméras sont détectées, le bouton « Choisir la caméra » permet de changer de périphérique pendant l'appel. Le journal indique l'index, le nom et le transport sélectionnés.
 - Toutes les cinq secondes pendant la vidéo : codecs MIME, dimensions, FPS entrants/sortants, état ICE natif et compteurs RTP vidéo disponibles (`packets*`, `bytes*`, `framesReceived/Decoded/Encoded/Sent`, `packetsLost`).
 - Les erreurs asynchrones runtime/peer sont identifiées par classe d'exception sans exporter de message arbitraire susceptible de contenir un SDP.
 

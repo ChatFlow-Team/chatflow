@@ -1,17 +1,23 @@
 package com.chaflow.client.service;
 
-import dev.onvoid.webrtc.client.Peer;
+import dev.onvoid.webrtc.client.CameraOptions;
+import dev.onvoid.webrtc.client.LocalCamera;
 import dev.onvoid.webrtc.client.LocalTrack;
+import dev.onvoid.webrtc.client.Peer;
 import dev.onvoid.webrtc.client.PeerOptions;
 import dev.onvoid.webrtc.client.SignalMessage;
-import dev.onvoid.webrtc.client.WebRtc;
 import dev.onvoid.webrtc.client.Subscription;
+import dev.onvoid.webrtc.client.WebRtc;
 import dev.onvoid.webrtc.client.javafx.VideoView;
+import dev.onvoid.webrtc.media.DeviceTransport;
+import dev.onvoid.webrtc.media.video.VideoDevice;
 import javafx.application.Platform;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.time.Duration;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
@@ -25,7 +31,8 @@ public final class CallMediaSession implements AutoCloseable {
     public static final class SharedMedia implements AutoCloseable {
         private final WebRtc rtc;
         private final LocalTrack microphoneTrack;
-        private final LocalTrack cameraTrack;
+        private final LocalCamera cameraTrack;
+        private final List<VideoDevice> cameraDevices;
         private final VideoView localPreview = new VideoView();
         private final AtomicLong localFrames = new AtomicLong();
 
@@ -38,14 +45,29 @@ public final class CallMediaSession implements AutoCloseable {
             try {
                 microphoneTrack = rtc.media().microphone();
                 if (video) {
-                    var camera = rtc.media().camera();
+                    var cameras = rtc.media().devices().cameras();
+                    var cameraDevice = cameras.stream()
+                            .filter(device -> device.getDeviceTransport() != null
+                                    && device.getDeviceTransport() != DeviceTransport.UNKNOWN)
+                            .findFirst()
+                            .orElse(cameras.isEmpty() ? null : cameras.get(0));
+                    var camera = cameraDevice == null
+                            ? rtc.media().camera()
+                            : rtc.media().camera(CameraOptions.builder().device(cameraDevice).build());
+                    if (cameraDevice != null) {
+                        LOG.log(System.Logger.Level.INFO, "selected camera index={0}/{1} name={2} transport={3}",
+                                cameras.indexOf(cameraDevice) + 1, cameras.size(), cameraDevice.getName(),
+                                cameraDevice.getDeviceTransport());
+                    }
                     cameraTrack = camera;
+                    cameraDevices = List.copyOf(cameras);
                     camera.onFrame(frame -> {
                         if (localFrames.incrementAndGet() == 1) LOG.log(System.Logger.Level.INFO, "first local video frame");
                         localPreview.accept(frame);
                     });
                 } else {
                     cameraTrack = null;
+                    cameraDevices = List.of();
                 }
             } catch (RuntimeException | Error error) {
                 rtc.close();
@@ -54,6 +76,18 @@ public final class CallMediaSession implements AutoCloseable {
         }
 
         @Override public void close() { rtc.close(); }
+
+        public List<VideoDevice> cameraDevices() { return cameraDevices; }
+        public VideoDevice cameraDevice() { return cameraTrack == null ? null : cameraTrack.device(); }
+
+        public CompletableFuture<Void> switchCamera(VideoDevice device) {
+            if (cameraTrack == null) throw new IllegalStateException("Cette session ne contient pas de caméra.");
+            int index = cameraDevices.indexOf(Objects.requireNonNull(device));
+            if (index < 0) throw new IllegalArgumentException("Cette caméra n’est pas disponible.");
+            return cameraTrack.switchCamera(device).thenRun(() ->
+                    LOG.log(System.Logger.Level.INFO, "selected camera index={0}/{1} name={2} transport={3}",
+                            index + 1, cameraDevices.size(), device.getName(), device.getDeviceTransport()));
+        }
     }
 
     /** TURN relay announced by the ChaFlow server; {@code urls} may be comma-separated. */
@@ -171,6 +205,9 @@ public final class CallMediaSession implements AutoCloseable {
 
     public VideoView remoteVideo() { return remoteVideo; }
     public VideoView localPreview() { return media.localPreview; }
+    public List<VideoDevice> cameraDevices() { return media.cameraDevices(); }
+    public VideoDevice cameraDevice() { return media.cameraDevice(); }
+    public CompletableFuture<Void> switchCamera(VideoDevice device) { return media.switchCamera(device); }
 
     /** Enables/disables the local microphone without renegotiating the peer connection. */
     public void setMicrophoneEnabled(boolean enabled) { media.microphoneTrack.setEnabled(enabled); }
