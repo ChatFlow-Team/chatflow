@@ -63,9 +63,14 @@ public class ChaFlowApp extends Application {
         if (authPage != null) authPage.detach();
         authPage = page;
         stage.setTitle("ChatFlow — " + title);
-        stage.setScene(new Scene(page.root(), 764, 604));
-        stage.sizeToScene();
+        replaceContent(page.root());
         page.root().requestFocus();
+    }
+
+    /** Keep one Scene so window geometry and the native window mode survive navigation. */
+    private void replaceContent(javafx.scene.Parent root) {
+        if (stage.getScene() == null) stage.setScene(new Scene(root, 764, 604));
+        else stage.getScene().setRoot(root);
     }
 
     private void authenticate(Supplier<SocketClient.AuthResult> request, boolean registration) {
@@ -154,9 +159,7 @@ public class ChaFlowApp extends Application {
         authPage = null;
         messengerView = new MessengerView(account, messengerController, chatController, io, this::signOut);
         stage.setTitle("ChatFlow — Messagerie");
-        stage.setScene(new Scene(messengerView.root(), 1216, 680));
-        stage.sizeToScene();
-        stage.centerOnScreen();
+        replaceContent(messengerView.root());
     }
 
     private void signOut() {

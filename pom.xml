@@ -16,10 +16,16 @@
         <main-class>com.chaflow.client.ChaFlowApp</main-class>
         <app.name>ChaFlow</app.name>
         <app.version>${project.version}</app.version>
-        <jvm.modules>javafx.controls,javafx.web,javafx.media,java.sql,java.logging</jvm.modules>
+        <jvm.modules>javafx.controls,javafx.web,javafx.media,java.desktop,java.sql,java.logging</jvm.modules>
     </properties>
 
     <dependencies>
+        <!-- Client-side raster previews; never execute PDF actions or scripts. -->
+        <dependency>
+            <groupId>org.apache.pdfbox</groupId>
+            <artifactId>pdfbox</artifactId>
+            <version>3.0.8</version>
+        </dependency>
         <dependency>
             <groupId>io.github.cdimascio</groupId>
             <artifactId>java-dotenv</artifactId>

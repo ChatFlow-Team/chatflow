@@ -20,6 +20,7 @@ import java.sql.SQLException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.chaflow.server.dao.CallDAO;
 import com.chaflow.server.service.CallService;
+import com.chaflow.server.dao.GroupCallDAO;
 import com.chaflow.server.model.Call;
 
 import java.io.*;
@@ -45,6 +46,7 @@ public final class SocketServer {
     // Gestion des appels audio et vidéo.
     private static final CallService CALLS =
             new CallService(new CallDAO(Database.getDataSource()));
+    private static final GroupCallDAO GROUP_CALLS = new GroupCallDAO(Database.getDataSource());
 
     public static void main(String[] args) throws Exception {
         Database.migrate();
@@ -116,7 +118,21 @@ public final class SocketServer {
         } finally {
             CONNECTIONS.unregister(subscriber);
 
-            // Terminer les appels actifs si l'utilisateur n'a plus de connexion.
+            // Remove the disconnected user from active group calls as well as private calls.
+            if (disconnectedUserId != null && !CONNECTIONS.isConnected(disconnectedUserId)) {
+                try {
+                    for (Map<String,Object> change : GROUP_CALLS.leaveAllForUser(disconnectedUserId)) {
+                        long callId = ((Number)change.get("callId")).longValue();
+                        Map<String,Object> event = Map.of("event","GROUP_CALL_PARTICIPANT_LEFT","data",change);
+                        try { for (Long recipient : GROUP_CALLS.joinedUsers(disconnectedUserId,callId)) CONNECTIONS.publish(recipient,event); }
+                        catch (IllegalArgumentException ignored) { /* call ended after the last participant left */ }
+                    }
+                } catch (Exception e) {
+                    System.err.println("Could not remove disconnected group-call participant: " + e.getMessage());
+                }
+            }
+
+            // Terminer the private calls if the user no longer has a connection.
             if (disconnectedUserId != null
                     && !CONNECTIONS.isConnected(disconnectedUserId)) {
                 try {
@@ -167,7 +183,43 @@ public final class SocketServer {
 
                     case "OPEN_DIRECT" -> { require(f,3); yield Map.of("conversationId",CHAT.openDirectConversation(me,Long.parseLong(dec(f[2])))); }
 
-                    case "CONVERSATIONS" -> CHAT.conversations(me);
+                    case "GROUP_CREATE" -> {
+                        require(f,4);
+                        List<Long> members = dec(f[3]).isBlank() ? List.of() : Arrays.stream(dec(f[3]).split(","))
+                                .map(String::trim).filter(v -> !v.isEmpty()).map(Long::parseLong).toList();
+                        Map<String,Object> group = CHAT.createGroup(me, dec(f[2]), members);
+                        long conversationId = ((Number) group.get("conversationId")).longValue();
+                        Map<String,Object> event = Map.of("event","GROUP_CONVERSATION_UPDATED","data",Map.of("conversationId",conversationId));
+                        for (Long recipient : CHAT.activeParticipantIds(me, conversationId)) CONNECTIONS.publish(recipient,event);
+                        yield group;
+                    }
+                    case "GROUP_ADD_MEMBER" -> {
+                        require(f,4);
+                        long conversationId = Long.parseLong(dec(f[2]));
+                        long target = Long.parseLong(dec(f[3]));
+                        Map<String,Object> member = CHAT.addGroupMember(me, conversationId, target);
+                        Map<String,Object> event = Map.of("event","GROUP_CONVERSATION_UPDATED","data",Map.of("conversationId",conversationId));
+                        for (Long recipient : CHAT.activeParticipantIds(me, conversationId)) CONNECTIONS.publish(recipient,event);
+                        CONNECTIONS.publish(target,event);
+                        Map<String,Object> liveInvitation = GROUP_CALLS.inviteNewMember(me, conversationId, target);
+                        if (liveInvitation != null) {
+                            boolean delivered = CONNECTIONS.publish(target,Map.of("event","GROUP_CALL_INVITED","data",liveInvitation));
+                            if (!delivered) throw new IllegalArgumentException("Membre ajouté au groupe, mais il est hors ligne : il ne peut pas recevoir l'invitation à l'appel maintenant.");
+                        }
+                        yield member;
+                    }
+                    case "GROUP_MEMBERS" -> { require(f,3); yield CHAT.groupMembers(me,Long.parseLong(dec(f[2]))); }
+
+                    case "CONVERSATIONS" -> {
+                        var conversations = CHAT.conversations(me);
+                        for (var conversation : conversations) {
+                            if (conversation.get("otherId") instanceof Number other) {
+                                conversation.put("status", CONNECTIONS.isConnected(other.longValue())
+                                        ? "EN_LIGNE" : "HORS_LIGNE");
+                            }
+                        }
+                        yield conversations;
+                    }
 
                     case "MESSAGES" -> { require(f,3); yield CHAT.messages(me,Long.parseLong(dec(f[2])),200); }
 
@@ -307,6 +359,77 @@ public final class SocketServer {
                         }
 
                         yield Map.of("sent", true);
+                    }
+
+                    // Sprint 5: group-call lifecycle and authenticated WebRTC signaling.
+                    case "GROUP_CALL_START" -> {
+                        require(f,4);
+                        long conversationId = Long.parseLong(dec(f[2]));
+                        Map<String,Object> call = GROUP_CALLS.start(me, conversationId, dec(f[3]));
+                        call.put("participants", GROUP_CALLS.joinedUsers(me, ((Number) call.get("callId")).longValue()));
+                        Map<String,Object> event = Map.of("event","GROUP_CALL_INVITED","data",call);
+                        for (Long recipient : CHAT.activeParticipantIds(me, conversationId)) {
+                            if (recipient != me) CONNECTIONS.publish(recipient,event);
+                        }
+                        yield call;
+                    }
+
+                    case "GROUP_CALL_JOIN" -> {
+                        require(f,3);
+                        long callId = Long.parseLong(dec(f[2]));
+                        Map<String,Object> call = GROUP_CALLS.join(me,callId);
+                        call.put("participants", GROUP_CALLS.joinedUsers(me, callId));
+                        Map<String,Object> event = Map.of("event","GROUP_CALL_PARTICIPANT_JOINED","data",Map.of("call",call,"userId",me));
+                        for (Long recipient : GROUP_CALLS.joinedUsers(me,callId)) if (recipient != me) CONNECTIONS.publish(recipient,event);
+                        yield call;
+                    }
+
+                    case "GROUP_CALL_DECLINE" -> {
+                        require(f,3);
+                        long callId=Long.parseLong(dec(f[2]));
+                        Map<String,Object> declined=GROUP_CALLS.decline(me,callId);
+                        long conversationId=GROUP_CALLS.conversationId(me,callId);
+                        for(Long recipient:CHAT.activeParticipantIds(me,conversationId)) if(recipient!=me)
+                            CONNECTIONS.publish(recipient,Map.of("event","GROUP_CALL_INVITATION_DECLINED","data",declined));
+                        yield declined;
+                    }
+
+                    case "GROUP_CALL_LEAVE" -> {
+                        require(f,3);
+                        long callId = Long.parseLong(dec(f[2]));
+                        List<Long> recipients = GROUP_CALLS.joinedUsers(me,callId);
+                        Map<String,Object> call = GROUP_CALLS.leave(me,callId);
+                        Map<String,Object> event = Map.of("event","GROUP_CALL_PARTICIPANT_LEFT","data",Map.of("call",call,"userId",me));
+                        for (Long recipient : recipients) if (recipient != me) CONNECTIONS.publish(recipient,event);
+                        yield call;
+                    }
+
+                    case "GROUP_CALL_END" -> {
+                        require(f,3);
+                        long callId = Long.parseLong(dec(f[2]));
+                        List<Long> recipients = GROUP_CALLS.joinedUsers(me,callId);
+                        Map<String,Object> call = GROUP_CALLS.end(me,callId);
+                        Map<String,Object> event = Map.of("event","GROUP_CALL_ENDED","data",call);
+                        for (Long recipient : recipients) CONNECTIONS.publish(recipient,event);
+                        yield call;
+                    }
+
+                    case "GROUP_CALL_SIGNAL" -> {
+                        require(f,6);
+                        long callId = Long.parseLong(dec(f[2]));
+                        long target = Long.parseLong(dec(f[4]));
+                        String signalType = dec(f[3]).toUpperCase(Locale.ROOT);
+                        String payload = dec(f[5]);
+                        if (!Set.of("OFFER","ANSWER","ICE_CANDIDATE").contains(signalType))
+                            throw new IllegalArgumentException("Signal WebRTC non pris en charge.");
+                        if (payload.isBlank() || payload.length() > 65536) throw new IllegalArgumentException("Signal WebRTC invalide.");
+                        List<Long> joined = GROUP_CALLS.joinedUsers(me,callId);
+                        if (!GROUP_CALLS.isJoined(me,callId) || !joined.contains(target) || target == me)
+                            throw new IllegalArgumentException("Les deux utilisateurs doivent participer à cet appel.");
+                        boolean relayed = CONNECTIONS.publish(target,Map.of("event","GROUP_CALL_SIGNAL","data",Map.of(
+                                "callId",callId,"fromUserId",me,"signalType",signalType,"payload",payload)));
+                        if (!relayed) throw new IllegalArgumentException("Le participant cible n'est plus connecté.");
+                        yield Map.of("sent",true);
                     }
 
                     case "LOGOUT" -> {

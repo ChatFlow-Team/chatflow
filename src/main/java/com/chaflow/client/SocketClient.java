@@ -81,6 +81,19 @@ public final class SocketClient implements AutoCloseable {
         return list("CONVERSATIONS", token);
     }
 
+    public Map<String,Object> createGroup(String token, String name, List<Long> memberIds) throws IOException {
+        String ids = memberIds == null ? "" : String.join(",", memberIds.stream().map(String::valueOf).toList());
+        return object("GROUP_CREATE", token, name, ids);
+    }
+
+    public Map<String,Object> addGroupMember(String token, long conversationId, long userId) throws IOException {
+        return object("GROUP_ADD_MEMBER", token, Long.toString(conversationId), Long.toString(userId));
+    }
+
+    public List<Map<String,Object>> groupMembers(String token, long conversationId) throws IOException {
+        return list("GROUP_MEMBERS", token, Long.toString(conversationId));
+    }
+
     public List<Map<String, Object>> messages(String token, long conversation) throws IOException {
         return list("MESSAGES", token, Long.toString(conversation));
     }
@@ -108,6 +121,32 @@ public final class SocketClient implements AutoCloseable {
     public Map<String, Object> signalCall(String token, long callId, String signalType, String payload)
             throws IOException {
         return object("CALL_SIGNAL", token, Long.toString(callId), signalType, payload);
+    }
+
+    public Map<String, Object> startGroupCall(String token, long conversationId, String type) throws IOException {
+        return object("GROUP_CALL_START", token, Long.toString(conversationId), type);
+    }
+
+    public Map<String, Object> joinGroupCall(String token, long callId) throws IOException {
+        return object("GROUP_CALL_JOIN", token, Long.toString(callId));
+    }
+
+    public Map<String, Object> declineGroupCall(String token, long callId) throws IOException {
+        return object("GROUP_CALL_DECLINE", token, Long.toString(callId));
+    }
+
+    public Map<String, Object> leaveGroupCall(String token, long callId) throws IOException {
+        return object("GROUP_CALL_LEAVE", token, Long.toString(callId));
+    }
+
+    public Map<String, Object> endGroupCall(String token, long callId) throws IOException {
+        return object("GROUP_CALL_END", token, Long.toString(callId));
+    }
+
+    public Map<String, Object> signalGroupCall(String token, long callId, long targetUserId,
+                                                String signalType, String payload) throws IOException {
+        return object("GROUP_CALL_SIGNAL", token, Long.toString(callId), signalType,
+                Long.toString(targetUserId), payload);
     }
 
     public Map<String, Object> uploadAttachment(String token, long conversation, String filename,
@@ -275,6 +314,9 @@ public final class SocketClient implements AutoCloseable {
             request.append('\t').append(ENC.encodeToString((value == null ? "" : value)
                     .getBytes(StandardCharsets.UTF_8)));
         }
+        boolean callRequest = command.startsWith("CALL_");
+        long started = System.nanoTime();
+        String phase = "connect";
         Socket socket = new Socket();
         requests.add(socket);
         try (socket) {
@@ -294,6 +336,7 @@ public final class SocketClient implements AutoCloseable {
                 writer.write(request.toString());
                 writer.newLine();
                 writer.flush();
+                phase = "response";
                 String response = SocketFrames.read(reader);
                 if (response == null) throw new IOException("Server closed the connection.");
                 String[] parts = response.split("\\t", -1);
@@ -303,6 +346,10 @@ public final class SocketClient implements AutoCloseable {
                 if (!"OK".equals(parts[0])) throw new IOException("Unexpected server response.");
                 return payload;
             }
+        } catch (SocketTimeoutException error) {
+            if (callRequest) System.getLogger("com.chaflow.calls.transport").log(System.Logger.Level.WARNING,
+                    "{0} timeout phase={1}; elapsedMs={2}", command, phase, (System.nanoTime() - started) / 1_000_000);
+            throw error;
         } catch (IllegalArgumentException error) {
             throw new IOException("Unexpected server response.", error);
         } finally {
