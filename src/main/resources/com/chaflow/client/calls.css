@@ -22,3 +22,12 @@
 .call-window .hangup:focused { -fx-border-color:white; -fx-border-radius:24; -fx-border-width:2; }
 .call-window .hangup:disabled { -fx-opacity:.5; }
 .call-footer { -fx-alignment:center; -fx-padding:20 0 0 0; }
+
+/* Group roster uses the same identity badges and violet palette as private calls. */
+.group-call .group-participant { -fx-background-color:white; -fx-background-radius:18; -fx-border-color:#ded7f5; -fx-border-radius:18; -fx-padding:16; -fx-pref-width:312; -fx-min-width:220; -fx-max-width:312; }
+.group-call .group-participant-avatar { -fx-background-color:#6042ce; -fx-text-fill:white; -fx-background-radius:32; -fx-alignment:center; -fx-min-width:56; -fx-min-height:56; -fx-font-size:22; -fx-font-weight:bold; }
+.group-call .group-participant-name { -fx-text-fill:#191b32; -fx-font-size:16; -fx-font-weight:bold; -fx-text-alignment:center; }
+.group-call .group-participant-media { -fx-text-fill:#6042ce; -fx-font-size:12; -fx-text-alignment:center; }
+.group-call .button { -fx-cursor:hand; }
+.group-call .button:hover { -fx-opacity:.85; }
+.group-call .button:focused { -fx-border-color:#6042ce; -fx-border-width:2; -fx-border-radius:12; }

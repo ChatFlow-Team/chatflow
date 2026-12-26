@@ -119,7 +119,9 @@ class JavaFxSocketIntegrationTest {
                     + JSON.writeValueAsString(name) + ", {type: 'text/plain'}); "
                     + "const input = document.getElementById('attachment'); "
                     + "Object.defineProperty(input, 'files', {configurable: true, value: [file]}); "
-                    + "input.dispatchEvent(new Event('change', {bubbles: true})); })()");
+                    + "input.dispatchEvent(new Event('change', {bubbles: true})); "
+                    // Picking only stages the file; an accepted one is sent by the Send button.
+                    + "if (!document.getElementById('staged-file').hidden) document.getElementById('send').click(); })()");
         }
         void capture(String name) throws Exception {
             String output = System.getProperty("chatflow.captures");

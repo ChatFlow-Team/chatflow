@@ -85,6 +85,7 @@ public final class PdfPreviewService implements AutoCloseable {
     }
 
     private final Download download;
+    private volatile byte[] localPdf;
     private final ThreadPoolExecutor worker = new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(32), task -> {
                 Thread thread = new Thread(task, "chatflow-pdf-preview");
@@ -98,6 +99,17 @@ public final class PdfPreviewService implements AutoCloseable {
 
     public PdfPreviewService(Download download) {
         this.download = Objects.requireNonNull(download);
+        this.localPdf = null;
+    }
+
+    /** Isolated local draft: reuses the renderer without any network retrieval. */
+    public static PdfPreviewService local(String base64) throws IOException {
+        return new PdfPreviewService(read(Map.of("data", base64)));
+    }
+
+    private PdfPreviewService(byte[] pdf) {
+        this.download = null;
+        this.localPdf = pdf;
     }
 
     public CompletableFuture<Preview> thumbnail(long blobId) { return request(blobId, 0, true); }
@@ -141,7 +153,7 @@ public final class PdfPreviewService implements AutoCloseable {
         }
         if (cached != null && key.thumbnail()) return cached.thumbnail();
         try {
-            byte[] pdf = cached == null ? read(fetch(key.id())) : cached.pdf();
+            byte[] pdf = cached == null ? (download == null ? localPdf : read(fetch(key.id()))) : cached.pdf();
             if (closed || Thread.currentThread().isInterrupted()) throw new java.util.concurrent.CancellationException();
             Preview preview = render(pdf, key.page(), key.thumbnail() ? 384 : 1400);
             if (cached == null) {
@@ -223,6 +235,7 @@ public final class PdfPreviewService implements AutoCloseable {
         pending.values().forEach(future -> future.cancel(false));
         pending.clear();
         cache.clear();
+        localPdf = null;
         denied.clear();
     }
 }
