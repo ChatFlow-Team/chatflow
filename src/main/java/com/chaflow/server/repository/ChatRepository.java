@@ -20,4 +20,6 @@ public interface ChatRepository {
     Map<String,Object> createGroup(long owner, String name, List<Long> memberIds) throws SQLException;
     Map<String,Object> addGroupMember(long actor, long conversation, long target) throws SQLException;
     List<Map<String,Object>> groupMembers(long actor, long conversation) throws SQLException;
+    Map<String,Object> removeGroupMember(long actor, long conversation, long target) throws SQLException;
+    Map<String,Object> renameGroup(long actor, long conversation, String name) throws SQLException;
 }

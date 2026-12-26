@@ -32,6 +32,10 @@
         </form>
         <div class="min-h-0 flex-1 overflow-y-auto p-0.5">
           <ul id="conversations" class="flex flex-col gap-[5px]"></ul>
+          <details id="my-groups-panel" class="mt-3 text-[13px]" open>
+            <summary class="cursor-pointer rounded-md py-2 font-semibold text-muted">Mes groupes</summary>
+            <ul id="groups" class="flex flex-col gap-1"></ul>
+          </details>
           <section id="people" hidden>
             <div class="mb-2 flex items-center justify-between gap-2">
               <h2 class="text-sm font-semibold">Recherche</h2>
@@ -51,13 +55,13 @@
       </aside>
       <section class="flex min-w-0 flex-1 flex-col bg-canvas" aria-label="Discussion">
         <header class="flex h-[68px] shrink-0 items-center gap-3 border-b border-line bg-white px-5">
-          <span id="contact-avatar" class="avatar h-9 w-9" aria-hidden="true" hidden></span>
+          <span id="contact-avatar" class="avatar h-9 w-9 group-info-trigger" role="button" tabindex="0" title="Informations du groupe" aria-label="Informations du groupe" hidden></span>
           <div class="min-w-0 flex-1">
-            <h2 id="contact-name" class="truncate text-base font-semibold">Sélectionnez une conversation</h2>
+            <h2 id="contact-name" class="truncate text-base font-semibold group-info-trigger" role="button" tabindex="0" title="Informations du groupe">Sélectionnez une conversation</h2>
             <p id="contact-detail" class="truncate text-[11px] text-muted"></p>
           </div>
           <div class="call-actions">
-            <button id="manage-group" type="button" title="Ajouter des membres au groupe" hidden disabled>＋</button>
+            <button id="manage-group" type="button" title="Gérer les membres du groupe" aria-label="Gérer le groupe" hidden disabled>👥</button>
             <button id="audio-call" type="button" title="Appel audio" aria-label="Appel audio" disabled>☎</button>
             <button id="video-call" type="button" title="Appel vidéo privé" aria-label="Appel vidéo privé" disabled>▣</button>
             <button id="group-audio-call" type="button" title="Appel audio de groupe" aria-label="Appel audio de groupe" hidden disabled>👥☎</button>
@@ -95,12 +99,21 @@
       <div class="mt-4 flex justify-end gap-2"><button id="cancel-create-group" class="secondary" type="button">Annuler</button><button class="primary" type="submit">Créer le groupe</button></div>
     </form>
   </dialog>
+  <dialog id="manage-group-dialog" class="group-dialog">
+    <section>
+      <div class="flex items-center justify-between gap-3"><div><h2 class="text-lg font-bold">Informations du groupe</h2><p id="group-info-name" class="text-xs text-muted">Membres et administration</p></div><button id="close-manage-group" class="notification-close" type="button" aria-label="Fermer">×</button></div>
+      <label class="auth-field mt-3">Nom du groupe<div class="flex gap-2"><input id="edit-group-name" class="auth-input min-w-0 flex-1" maxlength="80" placeholder="Nom du groupe"><button id="save-group-name" class="secondary shrink-0" type="button">Enregistrer</button></div></label>
+      <div id="group-member-list" class="group-member-list mt-4 flex flex-col gap-2"><p class="text-sm text-muted">Chargement des membres…</p></div>
+      <div class="mt-4 flex flex-wrap justify-between gap-2"><button id="leave-group" class="secondary" type="button">Quitter le groupe</button><div class="flex gap-2"><button id="open-add-group-member" class="primary" type="button">＋ Ajouter</button><button id="done-manage-group" class="secondary" type="button">Terminé</button></div></div>
+    </section>
+  </dialog>
   <dialog id="add-group-member-dialog" class="group-dialog">
     <form id="add-group-member-form" method="dialog">
       <div class="flex items-center justify-between"><h2 class="text-lg font-bold">Ajouter un membre</h2><button id="close-add-group-member" type="button" aria-label="Fermer">×</button></div>
-      <label class="auth-field mt-4">Numéro de téléphone<input id="new-member-phone" class="auth-input" required placeholder="+212600000000"></label>
-      <p class="mt-2 text-xs text-muted">Le numéro doit correspondre à un compte ChatFlow existant. Seuls les administrateurs peuvent ajouter des membres.</p>
-      <div class="mt-4 flex justify-end gap-2"><button id="cancel-add-group-member" class="secondary" type="button">Annuler</button><button class="primary" type="submit">Ajouter</button></div>
+      <label class="auth-field mt-3">Rechercher un contact<input id="search-group-contact" class="auth-input" type="search" placeholder="Nom, pseudo ou téléphone…"></label>
+      <div id="add-group-contact-list" class="group-contact-list mt-3"><p class="text-sm text-muted">Chargement des contacts…</p></div>
+      <p class="mt-2 text-xs text-muted">Choisissez un contact de votre liste. Seuls les administrateurs peuvent ajouter des membres.</p>
+      <div class="mt-4 flex justify-end"><button id="cancel-add-group-member" class="secondary" type="button">Fermer</button></div>
     </form>
   </dialog>
   <section id="incoming-call" class="incoming-call" hidden role="dialog" aria-modal="true" aria-labelledby="incoming-title" aria-describedby="incoming-description">

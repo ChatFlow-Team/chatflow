@@ -209,6 +209,24 @@ public final class SocketServer {
                         yield member;
                     }
                     case "GROUP_MEMBERS" -> { require(f,3); yield CHAT.groupMembers(me,Long.parseLong(dec(f[2]))); }
+                    case "GROUP_RENAME" -> {
+                        require(f,4); long conversationId=Long.parseLong(dec(f[2]));
+                        Map<String,Object> renamed=CHAT.renameGroup(me,conversationId,dec(f[3]));
+                        Map<String,Object> event=Map.of("event","GROUP_CONVERSATION_UPDATED","data",Map.of("conversationId",conversationId));
+                        for(Long recipient:CHAT.activeParticipantIds(me,conversationId)) CONNECTIONS.publish(recipient,event);
+                        yield renamed;
+                    }
+                    case "GROUP_REMOVE_MEMBER" -> {
+                        require(f,4);
+                        long conversationId=Long.parseLong(dec(f[2]));
+                        long target=Long.parseLong(dec(f[3]));
+                        Map<String,Object> removalResult=CHAT.removeGroupMember(me,conversationId,target);
+                        Map<String,Object> event=Map.of("event","GROUP_CONVERSATION_UPDATED","data",Map.of("conversationId",conversationId));
+                        // Notify the remaining participants only after the database confirms the removal.
+                        for(Long recipient:CHAT.activeParticipantIds(me,conversationId)) CONNECTIONS.publish(recipient,event);
+                        if(target!=me) CONNECTIONS.publish(target,event);
+                        yield removalResult;
+                    }
 
                     case "CONVERSATIONS" -> {
                         var conversations = CHAT.conversations(me);

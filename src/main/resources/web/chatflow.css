@@ -54,3 +54,95 @@
 #group-contact-options::-webkit-scrollbar-track { background:#f6f7fb; border-radius:999px; }
 #group-contact-options::-webkit-scrollbar-thumb { background:#b6a5e5; border-radius:999px; }
 #group-contact-options::-webkit-scrollbar-thumb:hover { background:#6042ce; }
+
+/* Toast notifications: top-right, non-blocking, dismissible, six-second lifetime. */
+#status.notification {
+  position:fixed; top:18px; right:18px; z-index:10000;
+  width:min(390px,calc(100vw - 36px)); max-width:calc(100vw - 36px);
+  margin:0; padding:12px 14px; border-radius:12px;
+  box-shadow:0 12px 36px rgba(20,24,40,.18);
+  transform:translate3d(0,0,0); opacity:1;
+}
+#status.notification-enter { animation:toastIn .24s cubic-bezier(.2,.8,.2,1) both; }
+#status.notification-leave { animation:toastOut .2s ease-in both; pointer-events:none; }
+@keyframes toastIn { from { opacity:0; transform:translate3d(18px,-8px,0) scale(.98); } to { opacity:1; transform:translate3d(0,0,0) scale(1); } }
+@keyframes toastOut { to { opacity:0; transform:translate3d(18px,-6px,0) scale(.98); } }
+#live-status[data-state="connected"] { display:none !important; }
+#manage-group-dialog {
+  box-sizing:border-box;
+  width:min(92vw,480px);
+  max-width:calc(100vw - 24px);
+  height:auto;
+  max-height:calc(100vh - 32px);
+  margin:auto;
+  padding:0;
+  overflow:hidden;
+  border:1px solid #d5d9e4;
+  border-radius:16px;
+  background:#fff;
+  color:#191b32;
+  box-shadow:0 24px 70px #10122640;
+}
+#manage-group-dialog::backdrop { background:#10122699; backdrop-filter:blur(3px); }
+#manage-group-dialog > section {
+  box-sizing:border-box;
+  display:flex;
+  flex-direction:column;
+  min-height:0;
+  max-height:calc(100vh - 34px);
+  padding:22px;
+  overflow:hidden;
+  color:#191b32;
+}
+#group-member-list {
+  box-sizing:border-box;
+  flex:0 1 auto;
+  min-height:0;
+  max-height:min(52vh,360px);
+  overflow-x:hidden;
+  overflow-y:auto;
+  padding:2px 8px 2px 2px;
+  scrollbar-gutter:stable;
+  scrollbar-width:thin;
+  scrollbar-color:#b6a5e5 #f6f7fb;
+}
+#group-member-list::-webkit-scrollbar { width:7px; }
+#group-member-list::-webkit-scrollbar-track { background:#f6f7fb; border-radius:99px; }
+#group-member-list::-webkit-scrollbar-thumb { background:#b6a5e5; border-radius:99px; }
+#group-member-list::-webkit-scrollbar-thumb:hover { background:#6042ce; }
+#manage-group-dialog > section > div:first-child { flex:0 0 auto; }
+#manage-group-dialog > section > div:last-child { flex:0 0 auto; padding-top:4px; }
+@media(max-height:520px){#manage-group-dialog > section{padding:14px}#group-member-list{max-height:38vh}}
+
+/* Toast notifications: fixed at the top-right, independent from the sidebar. */
+#status.notification{
+  position:fixed;top:18px;right:20px;z-index:10000;
+  width:min(390px,calc(100vw - 32px));margin:0;
+  box-shadow:0 14px 38px rgba(25,27,50,.18);
+  border-radius:13px;backdrop-filter:blur(12px);
+}
+#status.notification-enter{animation:toastSlideIn .24s cubic-bezier(.2,.8,.2,1) both}
+#status.notification-leave{animation:toastSlideOut .2s ease-in both}
+@keyframes toastSlideIn{from{opacity:0;transform:translate3d(18px,-10px,0) scale(.98)}to{opacity:1;transform:translate3d(0,0,0) scale(1)}}
+@keyframes toastSlideOut{to{opacity:0;transform:translate3d(18px,-8px,0) scale(.98)}}
+@media(max-width:650px){#status.notification{top:10px;right:10px;width:calc(100vw - 20px)}}
+
+/* Group member management actions */
+.group-member-remove{border-color:#efb5b5;color:#b42318;background:#fffafa}.group-member-remove:hover{background:#fff0ef}.group-member-remove .functional-icon{width:15px;height:15px}.conversation-avatar .functional-icon{width:18px;height:18px}
+
+/* Group member/contact dialogs: the list scrolls, while actions remain fixed. */
+#manage-group-dialog > section { display:flex; flex-direction:column; max-height:min(82vh,680px); overflow:hidden; }
+#group-member-list { flex:1 1 auto; min-height:90px; max-height:42vh; overflow-y:auto; overflow-x:hidden; overscroll-behavior:contain; padding:2px 6px 2px 0; }
+#add-group-member-dialog { max-height:84vh; overflow:hidden; }
+#add-group-member-dialog form { display:flex; flex-direction:column; max-height:80vh; }
+.group-contact-list { overflow-y:auto; max-height:42vh; min-height:100px; display:flex; flex-direction:column; gap:7px; padding-right:5px; }
+.group-contact-choice[hidden] { display:none !important; }
+.group-contact-choice:disabled { opacity:.65; cursor:wait; }
+#edit-group-name { min-height:40px; }
+
+/* Group information trigger, like WhatsApp's group header. */
+.group-info-trigger { cursor:pointer; }
+.group-info-trigger:focus-visible { outline:2px solid #6042ce; outline-offset:3px; border-radius:8px; }
+#manage-group-dialog .auth-field { display:block; flex:0 0 auto; }
+#manage-group-dialog .auth-field > div { display:flex; align-items:center; min-width:0; }
+#manage-group-dialog #save-group-name { white-space:nowrap; }
