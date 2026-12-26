@@ -296,3 +296,6 @@
 
 .voice-progress { -webkit-appearance:none; height:4px; border-radius:4px; background:#d5d9e4; }
 .voice-progress::-webkit-slider-thumb { -webkit-appearance:none; width:11px; height:11px; border-radius:50%; background:#6042ce; }
+
+.group-dialog{width:min(92vw,460px);margin:auto;border:1px solid #d5d9e4;border-radius:16px;padding:22px;background:#fff;color:#191b32;box-shadow:0 24px 70px #10122640}.group-dialog::backdrop{background:#10122699;backdrop-filter:blur(3px)}.group-dialog textarea{resize:vertical}.group-dialog form{display:block}.group-dialog button{cursor:pointer}
+.group-dialog textarea.auth-input{height:6rem;padding-top:.5rem;padding-bottom:.5rem}
