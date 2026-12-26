@@ -194,7 +194,16 @@ public final class GroupCallDAO {
     }
 
     public long conversationId(long actor,long callId) throws SQLException { try(Connection c=dataSource.getConnection()){return ((Number)getCall(c,callId,actor).get("conversationId")).longValue();} }
-    public boolean isJoined(long actor,long callId) throws SQLException { try(Connection c=dataSource.getConnection();PreparedStatement p=c.prepareStatement("SELECT 1 FROM chatflow.group_call_participants WHERE call_id=? AND user_id=? AND status='JOINED'")){p.setLong(1,callId);p.setLong(2,actor);try(ResultSet r=p.executeQuery()){return r.next();}} }
+    public boolean isJoined(long actor,long callId) throws SQLException {
+        try(Connection c=dataSource.getConnection();PreparedStatement p=c.prepareStatement("""
+                SELECT 1 FROM chatflow.group_call_participants p
+                JOIN chatflow.group_calls gc ON gc.id=p.call_id
+                WHERE p.call_id=? AND p.user_id=? AND p.status='JOINED' AND gc.status IN ('RINGING','ACTIVE')
+                """)) {
+            p.setLong(1,callId);p.setLong(2,actor);
+            try(ResultSet r=p.executeQuery()){return r.next();}
+        }
+    }
 
     private static void validateType(String type){if(type==null||!(type.equalsIgnoreCase("AUDIO")||type.equalsIgnoreCase("VIDEO")))throw new IllegalArgumentException("Le type d'appel doit être AUDIO ou VIDEO.");}
     private static void requireGroupMember(Connection c,long conversation,long user)throws SQLException{

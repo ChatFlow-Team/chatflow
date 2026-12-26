@@ -471,8 +471,17 @@ public final class SocketServer {
                     }
 
                     case "ICE_CONFIG" -> {
-                        require(f,2);
-                        yield ServerConfig.iceConfig();
+                        require(f,4);
+                        String callType = dec(f[2]).toUpperCase(Locale.ROOT);
+                        long callId = Long.parseLong(dec(f[3]));
+                        boolean activeParticipant = switch (callType) {
+                            case "GROUP" -> GROUP_CALLS.isJoined(me, callId);
+                            case "PRIVATE" -> CALLS.isAcceptedParticipant(me, callId);
+                            default -> throw new IllegalArgumentException("Call type must be GROUP or PRIVATE.");
+                        };
+                        if (!activeParticipant)
+                            throw new IllegalArgumentException("Only an active call participant may request TURN credentials.");
+                        yield ServerConfig.iceConfig(me);
                     }
 
                     case "LOGOUT" -> {

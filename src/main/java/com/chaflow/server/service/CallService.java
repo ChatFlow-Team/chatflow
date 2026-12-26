@@ -26,6 +26,9 @@ public final class CallService {
     public Call reject(long actor, long id) throws SQLException { return dao.transition(id, actor, CallStatus.REJECTED); }
     public Call end(long actor, long id) throws SQLException { return dao.transition(id, actor, CallStatus.ENDED); }
     public long otherParticipant(long actor, long id) throws SQLException { return dao.otherParticipant(id, actor, false); }
+    public boolean isAcceptedParticipant(long actor, long id) throws SQLException {
+        return dao.isAcceptedParticipant(actor, id);
+    }
     public void endAllActive() throws SQLException { dao.endAllActive(); }
     public List<Call> endActiveForUser(long userId) throws SQLException { return dao.endActiveForUser(userId); }
     public void markMissedIfRinging(long callId) throws SQLException { dao.markMissedIfRinging(callId); }

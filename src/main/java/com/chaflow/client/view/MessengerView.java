@@ -1175,7 +1175,7 @@ public final class MessengerView {
             try {
                 // Stable tie-breaker prevents both ends of a mesh pair from being impolite.
                 boolean polite = account.userId() > remoteUserId;
-                created = new CallMediaSession(devices.join(), polite, turnServer(), payload -> sender.send(callId, payload), state -> onUi(() -> {
+                created = new CallMediaSession(devices.join(), polite, turnServer(callId, true), payload -> sender.send(callId, payload), state -> onUi(() -> {
                     if (activeGroupCallId == callId && groupSignalSenders.get(remoteUserId) == sender) {
                         groupMediaStates.put(remoteUserId, groupMediaLabel(state));
                         updateGroupCallParticipants();
@@ -1234,9 +1234,9 @@ public final class MessengerView {
     }
 
     /** Asks the server for its TURN relay; calls still work on a LAN without one. */
-    private CallMediaSession.TurnServer turnServer() {
+    private CallMediaSession.TurnServer turnServer(long callId, boolean groupCall) {
         try {
-            return CallMediaSession.TurnServer.from(chat.iceConfig(account.token()));
+            return CallMediaSession.TurnServer.from(chat.iceConfig(account.token(), callId, groupCall));
         } catch (Exception error) {
             CALL_LOG.log(System.Logger.Level.WARNING, "No ICE configuration from server: {0}",
                     error.getClass().getSimpleName());
@@ -1461,7 +1461,7 @@ public final class MessengerView {
             CallMediaSession created;
             try {
                 voiceCapture.released().get(5, java.util.concurrent.TimeUnit.SECONDS);
-                created = new CallMediaSession(video, polite, turnServer(),
+                created = new CallMediaSession(video, polite, turnServer(callId, false),
                         payload -> callSignalSender.send(callId, payload),
                         state -> onUi(() -> {
                             if (activeCallId != callId || revision != callRevision) return;

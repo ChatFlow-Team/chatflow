@@ -149,8 +149,8 @@ public final class SocketClient implements AutoCloseable {
         return object("GROUP_CALL_END", token, Long.toString(callId));
     }
 
-    public Map<String, Object> iceConfig(String token) throws IOException {
-        return object("ICE_CONFIG", token);
+    public Map<String, Object> iceConfig(String token, long callId, boolean groupCall) throws IOException {
+        return object("ICE_CONFIG", token, groupCall ? "GROUP" : "PRIVATE", Long.toString(callId));
     }
 
     public Map<String, Object> signalGroupCall(String token, long callId, long targetUserId,

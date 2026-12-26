@@ -167,6 +167,18 @@ public final class CallDAO {
         }
     }
 
+    public boolean isAcceptedParticipant(long actorId, long callId) throws SQLException {
+        try (Connection c = dataSource.getConnection(); PreparedStatement p = c.prepareStatement("""
+                SELECT 1 FROM chatflow.calls
+                WHERE id=? AND status='ACCEPTED' AND (caller_id=? OR receiver_id=?)
+                """)) {
+            p.setLong(1, callId);
+            p.setLong(2, actorId);
+            p.setLong(3, actorId);
+            try (ResultSet r = p.executeQuery()) { return r.next(); }
+        }
+    }
+
     private Optional<Call> findForUpdate(Connection c, long id) throws SQLException {
         try (PreparedStatement p = c.prepareStatement("SELECT id,caller_id,receiver_id,call_type,status,created_at,answered_at,ended_at FROM chatflow.calls WHERE id=? FOR UPDATE")) {
             p.setLong(1, id);

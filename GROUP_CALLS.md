@@ -42,11 +42,13 @@ Tests d'intégration ajoutés pour la création de groupe, l'ajout de membres, l
 
 ## Relais TURN (quand une paire de participants ne se connecte pas)
 
-1. Dans le `.env` du serveur, définissez `CHAFLOW_TURN_URLS`, `CHAFLOW_TURN_USERNAME` et `CHAFLOW_TURN_PASSWORD` (voir `.env.example`).
+1. Dans le `.env` du serveur, définissez `CHAFLOW_TURN_URLS` et `CHAFLOW_TURN_SECRET` (voir `.env.example`).
 2. Lancez `docker compose --profile turn up -d --build`.
 3. Ouvrez sur le pare-feu du serveur : 3478 UDP/TCP et 49160-49400 UDP.
 
-Les clients reçoivent cette configuration du serveur (commande `ICE_CONFIG <token>`) au début de chaque appel ; rien n'est à configurer sur les postes. Les identifiants sont fixes et visibles par tout compte connecté : réservez ce montage à un réseau de confiance.
+Le serveur ne fournit des identifiants TURN qu'aux participants d'un appel actif, après vérification du type et de l'identifiant de l'appel. Il génère des identifiants Coturn REST spécifiques à l'utilisateur et valables 24 heures ; le secret partagé avec Coturn n'est jamais envoyé au client. Rien n'est à configurer sur les postes.
+
+`CHAFLOW_TURN_URLS` doit être joignable depuis tous les postes. Si le serveur TURN est derrière un routeur NAT, configurez Coturn avec son adresse externe et transférez aussi les ports de relais UDP 49160-49400 ; ouvrir uniquement le pare-feu local ne suffit pas.
 
 ## Robustesse serveur
 
