@@ -51,6 +51,16 @@ public final class SocketServer {
     public static void main(String[] args) throws Exception {
         Database.migrate();
         System.out.println("Flyway migrations completed. ChaFlow database is ready.");
+        // Sessions live in memory, so no call can survive a restart.
+        CALLS.endAllActive();
+        GROUP_CALLS.endAllActive();
+        ScheduledExecutorService heartbeat = Executors.newSingleThreadScheduledExecutor(task -> {
+            Thread thread = new Thread(task, "chaflow-heartbeat");
+            thread.setDaemon(true);
+            return thread;
+        });
+        heartbeat.scheduleWithFixedDelay(() -> CONNECTIONS.publishAll(Map.of("event", "PING", "data", Map.of())),
+                20, 20, TimeUnit.SECONDS);
         ExecutorService clients = Executors.newCachedThreadPool();
         // Bind explicitly to all IPv4 interfaces so LAN clients can connect,
         // not only processes running on the server computer itself.
@@ -105,8 +115,11 @@ public final class SocketServer {
                 writer.flush();
             }
 
-            while (reader.readLine() != null) {
-                // The event channel is server-push only. Client lines are reserved for future heartbeats.
+            String line;
+            while ((line = reader.readLine()) != null) {
+                // Once a client answers pings, a minute of silence means its link is dead.
+                // Older clients never answer and keep the previous no-timeout behaviour.
+                if ("PONG".equals(line)) socket.setSoTimeout(60000);
             }
 
         } catch (IllegalArgumentException e) {
@@ -124,8 +137,12 @@ public final class SocketServer {
                     for (Map<String,Object> change : GROUP_CALLS.leaveAllForUser(disconnectedUserId)) {
                         long callId = ((Number)change.get("callId")).longValue();
                         Map<String,Object> event = Map.of("event","GROUP_CALL_PARTICIPANT_LEFT","data",change);
-                        try { for (Long recipient : GROUP_CALLS.joinedUsers(disconnectedUserId,callId)) CONNECTIONS.publish(recipient,event); }
-                        catch (IllegalArgumentException ignored) { /* call ended after the last participant left */ }
+                        if (((Number)change.get("remainingParticipants")).intValue() == 0) {
+                            publishGroupCallEnded(GROUP_CALLS.invitedUsers(callId), callId);
+                        } else {
+                            try { for (Long recipient : GROUP_CALLS.joinedUsers(disconnectedUserId,callId)) CONNECTIONS.publish(recipient,event); }
+                            catch (IllegalArgumentException ignored) { /* call ended in the meantime */ }
+                        }
                     }
                 } catch (Exception e) {
                     System.err.println("Could not remove disconnected group-call participant: " + e.getMessage());
@@ -419,13 +436,16 @@ public final class SocketServer {
                         Map<String,Object> call = GROUP_CALLS.leave(me,callId);
                         Map<String,Object> event = Map.of("event","GROUP_CALL_PARTICIPANT_LEFT","data",Map.of("call",call,"userId",me));
                         for (Long recipient : recipients) if (recipient != me) CONNECTIONS.publish(recipient,event);
+                        if ("ENDED".equals(call.get("status"))) publishGroupCallEnded(GROUP_CALLS.invitedUsers(callId), callId);
                         yield call;
                     }
 
                     case "GROUP_CALL_END" -> {
                         require(f,3);
                         long callId = Long.parseLong(dec(f[2]));
-                        List<Long> recipients = GROUP_CALLS.joinedUsers(me,callId);
+                        List<Long> recipients = new ArrayList<>(GROUP_CALLS.joinedUsers(me,callId));
+                        // Read before end(), which clears pending invitations.
+                        recipients.addAll(GROUP_CALLS.invitedUsers(callId));
                         Map<String,Object> call = GROUP_CALLS.end(me,callId);
                         Map<String,Object> event = Map.of("event","GROUP_CALL_ENDED","data",call);
                         for (Long recipient : recipients) CONNECTIONS.publish(recipient,event);
@@ -448,6 +468,11 @@ public final class SocketServer {
                                 "callId",callId,"fromUserId",me,"signalType",signalType,"payload",payload)));
                         if (!relayed) throw new IllegalArgumentException("Le participant cible n'est plus connecté.");
                         yield Map.of("sent",true);
+                    }
+
+                    case "ICE_CONFIG" -> {
+                        require(f,2);
+                        yield ServerConfig.iceConfig();
                     }
 
                     case "LOGOUT" -> {
@@ -475,6 +500,12 @@ public final class SocketServer {
             e.printStackTrace();
             return "ERROR\t"+enc("Server error. Check the server logs.");
         }
+    }
+
+    /** Closes the invitation of members who had not answered when the call ended. */
+    private static void publishGroupCallEnded(List<Long> recipients, long callId) {
+        Map<String,Object> event = Map.of("event","GROUP_CALL_ENDED","data",Map.of("callId",callId));
+        for (Long recipient : recipients) CONNECTIONS.publish(recipient,event);
     }
 
     private static Map<String, Object> attachmentRequest(AttachmentRequest request) throws Exception {

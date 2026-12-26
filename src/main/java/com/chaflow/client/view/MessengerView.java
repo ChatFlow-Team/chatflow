@@ -49,6 +49,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.ArrayList;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 
@@ -110,6 +111,8 @@ public final class MessengerView {
     private final Map<Long, CallSignalSender> groupSignalSenders = new ConcurrentHashMap<>();
     private final Set<Long> groupPeersStarting = ConcurrentHashMap.newKeySet();
     private FlowPane groupVideoGrid;
+    /** Devices of the current group call, shared by all of its peers. FX-thread confined. */
+    private CompletableFuture<CallMediaSession.SharedMedia> groupDevices;
     private boolean groupVideoEnabled;
     private Button hangupButton;
     private Button groupMuteButton;
@@ -1166,13 +1169,13 @@ public final class MessengerView {
                     if (activeGroupCallId == id) updateGroupCallState("Échec de connexion : " + errorMessage(error));
                 }));
         groupSignalSenders.put(remoteUserId, sender);
+        CompletableFuture<CallMediaSession.SharedMedia> devices = groupDevices(video);
         io.submit(() -> {
             CallMediaSession created;
             try {
                 // Stable tie-breaker prevents both ends of a mesh pair from being impolite.
                 boolean polite = account.userId() > remoteUserId;
-                voiceCapture.released().get(5, java.util.concurrent.TimeUnit.SECONDS);
-                created = new CallMediaSession(video, polite, payload -> sender.send(callId, payload), state -> onUi(() -> {
+                created = new CallMediaSession(devices.join(), polite, turnServer(), payload -> sender.send(callId, payload), state -> onUi(() -> {
                     if (activeGroupCallId == callId && groupSignalSenders.get(remoteUserId) == sender) {
                         groupMediaStates.put(remoteUserId, groupMediaLabel(state));
                         updateGroupCallParticipants();
@@ -1182,10 +1185,13 @@ public final class MessengerView {
                 if (groupSignalSenders.remove(remoteUserId, sender)) groupPeersStarting.remove(remoteUserId);
                 sender.close();
                 onUi(() -> {
+                    // Let the next peer retry if the devices could not be opened.
+                    if (groupDevices == devices && devices.isCompletedExceptionally()) groupDevices = null;
                     if (activeGroupCallId == callId && groupParticipants.contains(remoteUserId)) {
                         groupMediaStates.put(remoteUserId, "Échec de connexion");
                         updateGroupCallParticipants();
-                        updateGroupCallState("Microphone/caméra indisponible : " + errorMessage(error));
+                        updateGroupCallState("Microphone/caméra indisponible : " + errorMessage(
+                                error.getCause() instanceof Exception cause ? cause : error));
                     }
                 });
                 return;
@@ -1213,6 +1219,29 @@ public final class MessengerView {
                 updateGroupCallParticipants();
             });
         });
+    }
+
+    private CompletableFuture<CallMediaSession.SharedMedia> groupDevices(boolean video) {
+        if (groupDevices == null) {
+            // Queued on the same single-thread executor, ahead of the peers that need it.
+            groupDevices = CompletableFuture.supplyAsync(() -> {
+                try { voiceCapture.released().get(5, java.util.concurrent.TimeUnit.SECONDS); }
+                catch (Exception error) { throw new IllegalStateException("Le microphone est encore occupé.", error); }
+                return new CallMediaSession.SharedMedia(video);
+            }, io);
+        }
+        return groupDevices;
+    }
+
+    /** Asks the server for its TURN relay; calls still work on a LAN without one. */
+    private CallMediaSession.TurnServer turnServer() {
+        try {
+            return CallMediaSession.TurnServer.from(chat.iceConfig(account.token()));
+        } catch (Exception error) {
+            CALL_LOG.log(System.Logger.Level.WARNING, "No ICE configuration from server: {0}",
+                    error.getClass().getSimpleName());
+            return null;
+        }
     }
 
     private void receiveGroupSignal(Map<?, ?> data) {
@@ -1374,6 +1403,11 @@ public final class MessengerView {
             CallMediaSession session = groupMediaSessions.remove(entry.getKey());
             if (session != null) io.submit(() -> { try { session.close(); } catch (Exception ignored) { } });
         }
+        if (groupDevices != null) {
+            // Runs after the session closes queued above, releasing camera and microphone.
+            groupDevices.thenAccept(devices -> io.submit(devices::close));
+            groupDevices = null;
+        }
         groupSignalSenders.values().forEach(CallSignalSender::close);
         groupSignalSenders.clear();
         pendingGroupSignals.clear();
@@ -1427,7 +1461,7 @@ public final class MessengerView {
             CallMediaSession created;
             try {
                 voiceCapture.released().get(5, java.util.concurrent.TimeUnit.SECONDS);
-                created = new CallMediaSession(video, polite,
+                created = new CallMediaSession(video, polite, turnServer(),
                         payload -> callSignalSender.send(callId, payload),
                         state -> onUi(() -> {
                             if (activeCallId != callId || revision != callRevision) return;

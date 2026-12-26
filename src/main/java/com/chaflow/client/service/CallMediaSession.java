@@ -9,66 +9,126 @@ import dev.onvoid.webrtc.client.Subscription;
 import dev.onvoid.webrtc.client.javafx.VideoView;
 import javafx.application.Platform;
 
+import java.util.Map;
 import java.util.Objects;
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
-/** Owns the native WebRTC runtime, local media tracks and the remote JavaFX video view. */
+/**
+ * One WebRTC connection to one remote participant, plus its JavaFX video view.
+ * Microphone and camera live in {@link SharedMedia}, so a group call opens each
+ * device once no matter how many peers it has.
+ */
 public final class CallMediaSession implements AutoCloseable {
-    private final WebRtc rtc;
+    /** Microphone, camera and local preview, shared by every peer of a call. */
+    public static final class SharedMedia implements AutoCloseable {
+        private final WebRtc rtc;
+        private final LocalTrack microphoneTrack;
+        private final LocalTrack cameraTrack;
+        private final VideoView localPreview = new VideoView();
+        private final AtomicLong localFrames = new AtomicLong();
+
+        public SharedMedia(boolean video) {
+            rtc = WebRtc.builder()
+                    .eventExecutor(Platform::runLater)
+                    .errorHandler(error -> LOG.log(System.Logger.Level.WARNING, "media runtime error={0}",
+                            error.getClass().getSimpleName()))
+                    .build();
+            try {
+                microphoneTrack = rtc.media().microphone();
+                if (video) {
+                    var camera = rtc.media().camera();
+                    cameraTrack = camera;
+                    camera.onFrame(frame -> {
+                        if (localFrames.incrementAndGet() == 1) LOG.log(System.Logger.Level.INFO, "first local video frame");
+                        localPreview.accept(frame);
+                    });
+                } else {
+                    cameraTrack = null;
+                }
+            } catch (RuntimeException | Error error) {
+                rtc.close();
+                throw error;
+            }
+        }
+
+        @Override public void close() { rtc.close(); }
+    }
+
+    /** TURN relay announced by the ChaFlow server; {@code urls} may be comma-separated. */
+    public record TurnServer(String urls, String username, String password) {
+        /** Returns null when the server has no complete TURN configuration. */
+        public static TurnServer from(Map<String, Object> config) {
+            if (config == null || !(config.get("turnUrls") instanceof String urls) || urls.isBlank()
+                    || !(config.get("username") instanceof String username) || username.isBlank()
+                    || !(config.get("password") instanceof String password) || password.isBlank()) return null;
+            return new TurnServer(urls, username, password);
+        }
+
+        @Override public String toString() { return "TurnServer[urls=" + urls + "]"; }
+    }
+
+    private final SharedMedia media;
+    private final boolean ownsMedia;
     private final Peer peer;
     private final VideoView remoteVideo = new VideoView();
-    private final VideoView localPreview = new VideoView();
     private final Consumer<String> signalSender;
-    private final LocalTrack microphoneTrack;
-    private final LocalTrack cameraTrack;
     private volatile boolean closed;
     private Subscription statistics;
     private static final System.Logger LOG = System.getLogger("com.chaflow.calls.media");
     private static final AtomicLong SESSIONS = new AtomicLong();
     private final long diagnosticId = SESSIONS.incrementAndGet();
-    private final AtomicLong localFrames = new AtomicLong();
     private final AtomicLong remoteFrames = new AtomicLong();
     private final boolean diagnostics = Boolean.parseBoolean(System.getProperty("chaflow.calls.diagnostics", "true"));
 
-    public CallMediaSession(boolean video, boolean polite,
+    /** Private call: this session opens the devices and releases them when closed. */
+    public CallMediaSession(boolean video, boolean polite, TurnServer turn,
                             Consumer<String> signalSender,
                             Consumer<String> stateListener) {
-        this.signalSender = Objects.requireNonNull(signalSender);
-        Objects.requireNonNull(stateListener);
+        this(new SharedMedia(video), true, polite, turn, signalSender, stateListener);
+    }
 
-        rtc = WebRtc.builder()
-                .eventExecutor(Platform::runLater)
-                .errorHandler(error -> LOG.log(System.Logger.Level.WARNING, "media={0} runtime error={1}",
-                        diagnosticId, error.getClass().getSimpleName()))
-                .build();
+    /** Group call: the caller owns {@code media} and closes it when the call ends. */
+    public CallMediaSession(SharedMedia media, boolean polite, TurnServer turn,
+                            Consumer<String> signalSender,
+                            Consumer<String> stateListener) {
+        this(media, false, polite, turn, signalSender, stateListener);
+    }
 
-        // Open devices before creating the peer: addTrack starts automatic SDP
-        // negotiation, and camera initialization can otherwise leave an audio-only
-        // offer in flight while the group peers negotiate simultaneously.
-        var microphone = rtc.media().microphone();
-        microphoneTrack = microphone;
-        if (video) {
-            var camera = rtc.media().camera();
-            cameraTrack = camera;
-            camera.onFrame(frame -> {
-                if (localFrames.incrementAndGet() == 1) log("first local video frame");
-                localPreview.accept(frame);
-            });
-        } else {
-            cameraTrack = null;
+    private CallMediaSession(SharedMedia media, boolean ownsMedia, boolean polite, TurnServer turn,
+                             Consumer<String> signalSender, Consumer<String> stateListener) {
+        this.media = Objects.requireNonNull(media);
+        this.ownsMedia = ownsMedia;
+        try {
+            this.signalSender = Objects.requireNonNull(signalSender);
+            Objects.requireNonNull(stateListener);
+            peer = createPeer(polite, turn);
+            publish(stateListener);
+        } catch (RuntimeException | Error error) {
+            if (ownsMedia) media.close();
+            throw error;
         }
+    }
 
-        peer = rtc.createPeer(PeerOptions.builder()
+    private Peer createPeer(boolean polite, TurnServer turn) {
+        var options = PeerOptions.builder()
                 .iceServer(System.getProperty("chaflow.webrtc.iceServer", "stun:stun.l.google.com:19302"))
                 .polite(polite)
                 .signaling(message -> {
                     log("SDP/ICE out=" + message.type());
                     this.signalSender.accept(message.toJson());
-                })
-                .build());
+                });
+        if (turn != null) {
+            for (String url : turn.urls().split(",")) {
+                if (!url.isBlank()) options.iceServer(url.trim(), turn.username(), turn.password());
+            }
+        }
+        log("TURN relay configured=" + (turn != null));
+        return media.rtc.createPeer(options.build());
+    }
 
+    private void publish(Consumer<String> stateListener) {
         peer.onError(error -> LOG.log(System.Logger.Level.WARNING, "media={0} peer error={1}",
                 diagnosticId, error.getClass().getSimpleName()));
 
@@ -85,15 +145,16 @@ public final class CallMediaSession implements AutoCloseable {
         });
         // Install receivers before publishing media. Advertise video first so
         // either end of a group pair can initiate an offer containing video.
-        if (cameraTrack != null) {
-            peer.addTrack(cameraTrack);
+        boolean video = media.cameraTrack != null;
+        if (video) {
+            peer.addTrack(media.cameraTrack);
             log("local video track submitted");
         }
-        peer.addTrack(microphoneTrack);
+        peer.addTrack(media.microphoneTrack);
 
         if (diagnostics && video) statistics = peer.onStats(Duration.ofSeconds(5), stats -> {
             if (closed) return;
-            log("video frames local=" + localFrames.get() + " remote=" + remoteFrames.get());
+            log("video frames local=" + media.localFrames.get() + " remote=" + remoteFrames.get());
             // VideoStats only prints codec MIME type, dimensions, FPS and quality limitation.
             log("video out=" + stats.outboundVideo() + " in=" + stats.inboundVideo());
             for (String rtp : CallMediaDiagnostics.rtp(stats.report())) log(rtp);
@@ -109,19 +170,19 @@ public final class CallMediaSession implements AutoCloseable {
     }
 
     public VideoView remoteVideo() { return remoteVideo; }
-    public VideoView localPreview() { return localPreview; }
+    public VideoView localPreview() { return media.localPreview; }
 
     /** Enables/disables the local microphone without renegotiating the peer connection. */
-    public void setMicrophoneEnabled(boolean enabled) { microphoneTrack.setEnabled(enabled); }
+    public void setMicrophoneEnabled(boolean enabled) { media.microphoneTrack.setEnabled(enabled); }
 
     /** Enables/disables the local camera; audio-only sessions have no camera track. */
     public void setCameraEnabled(boolean enabled) {
-        if (cameraTrack == null) throw new IllegalStateException("Cette session ne contient pas de caméra.");
-        cameraTrack.setEnabled(enabled);
+        if (media.cameraTrack == null) throw new IllegalStateException("Cette session ne contient pas de caméra.");
+        media.cameraTrack.setEnabled(enabled);
     }
 
     public boolean isMicrophoneEnabled() {
-        return !closed && !microphoneTrack.isEnded() && microphoneTrack.isEnabled();
+        return !closed && !media.microphoneTrack.isEnded() && media.microphoneTrack.isEnabled();
     }
 
     /** Accepts only the JSON signaling messages emitted by webrtc-java. */
@@ -145,8 +206,8 @@ public final class CallMediaSession implements AutoCloseable {
         if (closed) return;
         closed = true;
         if (statistics != null) statistics.close();
-        log("closed; localFrames=" + localFrames.get() + " remoteFrames=" + remoteFrames.get());
+        log("closed; localFrames=" + media.localFrames.get() + " remoteFrames=" + remoteFrames.get());
         peer.close();
-        rtc.close();
+        if (ownsMedia) media.close();
     }
 }

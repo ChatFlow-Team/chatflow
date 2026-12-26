@@ -39,3 +39,18 @@ Les numéros saisis doivent déjà être inscrits à ChatFlow : l'envoi de SMS o
 ## Validation
 
 Tests d'intégration ajoutés pour la création de groupe, l'ajout de membres, l'invitation à un appel actif et les transferts vidéo/audio WebM. `node --check src/main/resources/web/messenger.js` passe. Les tests Maven, PostgreSQL/Testcontainers et les essais natifs WebRTC multi-postes doivent encore être exécutés sur un environnement disposant de Maven, Docker, JavaFX et des bibliothèques natives WebRTC.
+
+## Relais TURN (quand une paire de participants ne se connecte pas)
+
+1. Dans le `.env` du serveur, définissez `CHAFLOW_TURN_URLS`, `CHAFLOW_TURN_USERNAME` et `CHAFLOW_TURN_PASSWORD` (voir `.env.example`).
+2. Lancez `docker compose --profile turn up -d --build`.
+3. Ouvrez sur le pare-feu du serveur : 3478 UDP/TCP et 49160-49400 UDP.
+
+Les clients reçoivent cette configuration du serveur (commande `ICE_CONFIG <token>`) au début de chaque appel ; rien n'est à configurer sur les postes. Les identifiants sont fixes et visibles par tout compte connecté : réservez ce montage à un réseau de confiance.
+
+## Robustesse serveur
+
+- La caméra et le microphone sont ouverts une seule fois par appel de groupe et partagés entre les pairs.
+- Au démarrage, le serveur termine les appels restés ouverts après un arrêt.
+- Le serveur envoie `PING` toutes les 20 s ; un client qui répondait puis reste muet 60 s est déconnecté et retiré de ses appels.
+- Les membres encore invités reçoivent `GROUP_CALL_ENDED` quand l'appel se termine.

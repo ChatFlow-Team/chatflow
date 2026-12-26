@@ -31,12 +31,31 @@ services:
       DB_USER: ${POSTGRES_USER:-postgres}
       DB_PASSWORD: ${POSTGRES_PASSWORD:-chatflow_dev_password}
       CHAFLOW_STORAGE_ROOT: /app/storage
+      CHAFLOW_TURN_URLS: ${CHAFLOW_TURN_URLS:-}
+      CHAFLOW_TURN_USERNAME: ${CHAFLOW_TURN_USERNAME:-}
+      CHAFLOW_TURN_PASSWORD: ${CHAFLOW_TURN_PASSWORD:-}
     ports:
       # Publish the TCP socket on every host interface for LAN clients.
       - "0.0.0.0:5050:5050/tcp"
     volumes:
       - chaflow-storage:/app/storage
     restart: unless-stopped
+
+  # Optional TURN relay for calls: docker compose --profile turn up -d --build
+  coturn:
+    image: coturn/coturn:4.6
+    profiles: ["turn"]
+    network_mode: host
+    restart: unless-stopped
+    command:
+      - --lt-cred-mech
+      - --user=${CHAFLOW_TURN_USERNAME:-}:${CHAFLOW_TURN_PASSWORD:-}
+      - --realm=chaflow
+      - --fingerprint
+      - --no-cli
+      - --listening-port=3478
+      - --min-port=49160
+      - --max-port=49400
 
 volumes:
   chaflow-postgres-data:

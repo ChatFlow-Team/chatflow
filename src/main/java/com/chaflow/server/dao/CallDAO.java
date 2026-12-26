@@ -124,6 +124,18 @@ public final class CallDAO {
         }
     }
 
+    /** Ends every unfinished private call; used when the server starts. */
+    public void endAllActive() throws SQLException {
+        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement()) {
+            s.executeUpdate("""
+                    UPDATE chatflow.calls
+                    SET status=CASE WHEN status='RINGING' THEN 'MISSED' ELSE 'ENDED' END,
+                        ended_at=CURRENT_TIMESTAMP
+                    WHERE status IN ('RINGING','ACCEPTED')
+                    """);
+        }
+    }
+
     public List<Call> endActiveForUser(long userId) throws SQLException {
         List<Call> ended = new ArrayList<>();
         try (Connection c = dataSource.getConnection(); PreparedStatement p = c.prepareStatement("""

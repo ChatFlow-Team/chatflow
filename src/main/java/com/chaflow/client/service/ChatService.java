@@ -33,6 +33,7 @@ public final class ChatService {
     public Map<String,Object> signalGroupCall(String token,long callId,long targetUserId,String type,String payload)throws IOException{return socket.signalGroupCall(token,callId,targetUserId,type,payload);}
     public Map<String,Object> uploadAttachment(String token,long id,String name,String mime,String data)throws IOException{return socket.uploadAttachment(token,id,name,mime,data);}
     public Map<String,Object> downloadAttachment(String token,long blobId)throws IOException{return socket.downloadAttachment(token,blobId);}
+    public Map<String,Object> iceConfig(String token)throws IOException{return socket.iceConfig(token);}
     public Map<String,Object> startCall(String token,long receiverId,String type)throws IOException{return socket.startCall(token,receiverId,type);}
     public Map<String,Object> acceptCall(String token,long callId)throws IOException{return socket.acceptCall(token,callId);}
     public Map<String,Object> rejectCall(String token,long callId)throws IOException{return socket.rejectCall(token,callId);}

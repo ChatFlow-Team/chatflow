@@ -35,6 +35,7 @@ public final class ChatController {
     public Map<String,Object> leaveGroupCall(String token,long callId)throws IOException{return service.leaveGroupCall(token,callId);}
     public Map<String,Object> endGroupCall(String token,long callId)throws IOException{return service.endGroupCall(token,callId);}
     public Map<String,Object> signalGroupCall(String token,long callId,long targetUserId,String type,String payload)throws IOException{return service.signalGroupCall(token,callId,targetUserId,type,payload);}
+    public Map<String,Object> iceConfig(String token)throws IOException{return service.iceConfig(token);}
     public Map<String,Object> startCall(String token,long receiverId,String type)throws IOException{return service.startCall(token,receiverId,type);}
     public Map<String,Object> acceptCall(String token,long callId)throws IOException{return service.acceptCall(token,callId);}
     public Map<String,Object> rejectCall(String token,long callId)throws IOException{return service.rejectCall(token,callId);}

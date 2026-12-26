@@ -81,6 +81,7 @@ public final class SocketService implements AutoCloseable {
         return transport.signalGroupCall(token, callId, targetUserId, signalType, payload);
     }
 
+    public Map<String,Object> iceConfig(String token)throws IOException{return transport.iceConfig(token);}
     @Override public void close(){transport.close();}
     public SocketClient.EventConnection listenEvents(String token, Consumer<Map<String,Object>> onEvent, Consumer<Exception> onError){return transport.listenEvents(token,onEvent,onError);}
 }

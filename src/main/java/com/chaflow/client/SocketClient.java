@@ -149,6 +149,10 @@ public final class SocketClient implements AutoCloseable {
         return object("GROUP_CALL_END", token, Long.toString(callId));
     }
 
+    public Map<String, Object> iceConfig(String token) throws IOException {
+        return object("ICE_CONFIG", token);
+    }
+
     public Map<String, Object> signalGroupCall(String token, long callId, long targetUserId,
                                                 String signalType, String payload) throws IOException {
         return object("GROUP_CALL_SIGNAL", token, Long.toString(callId), signalType,
@@ -259,7 +263,16 @@ public final class SocketClient implements AutoCloseable {
                                     throw new IOException("Invalid realtime event frame.");
                                 }
                                 String json = new String(DEC.decode(parts[1]), StandardCharsets.UTF_8);
-                                onEvent.accept(JSON.readValue(json, new TypeReference<>() {}));
+                                Map<String, Object> event = JSON.readValue(json, new TypeReference<>() {});
+                                if ("PING".equals(event.get("event"))) {
+                                    // A server that pings must keep doing so; silence means a dead link.
+                                    connection.setSoTimeout(60000);
+                                    writer.write("PONG");
+                                    writer.newLine();
+                                    writer.flush();
+                                    continue;
+                                }
+                                onEvent.accept(event);
                             }
                             if (!closed) throw new IOException("Realtime connection was closed by the server.");
                         }

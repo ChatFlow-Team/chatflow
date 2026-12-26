@@ -135,6 +135,11 @@ public final class GroupCallDAO {
         try(Connection c=dataSource.getConnection()) {
             c.setAutoCommit(false);
             try {
+                // Lock the calls first, as leave() does. Otherwise two simultaneous disconnects each
+                // count the other as still joined and the call stays active with nobody in it.
+                try(PreparedStatement p=c.prepareStatement("SELECT gc.id FROM chatflow.group_calls gc JOIN chatflow.group_call_participants p ON p.call_id=gc.id WHERE p.user_id=? AND p.status='JOINED' ORDER BY gc.id FOR UPDATE OF gc")) {
+                    p.setLong(1,userId);p.executeQuery().close();
+                }
                 List<Long> calls=new ArrayList<>();
                 try(PreparedStatement p=c.prepareStatement("UPDATE chatflow.group_call_participants SET status='LEFT',left_at=CURRENT_TIMESTAMP WHERE user_id=? AND status='JOINED' RETURNING call_id")) {
                     p.setLong(1,userId);try(ResultSet r=p.executeQuery()){while(r.next())calls.add(r.getLong(1));}
@@ -160,6 +165,23 @@ public final class GroupCallDAO {
                 try(PreparedStatement p=c.prepareStatement("UPDATE chatflow.group_call_participants SET status='LEFT',left_at=CURRENT_TIMESTAMP WHERE call_id=? AND status IN ('JOINED','INVITED')")){p.setLong(1,callId);p.executeUpdate();}
                 Map<String,Object> result=getCall(c,callId,actor);c.commit();return result;
             }catch(Exception e){c.rollback();if(e instanceof SQLException s)throw s;if(e instanceof RuntimeException r)throw r;throw new SQLException(e);}
+        }
+    }
+
+    /** Members invited to a call who have neither joined nor declined. */
+    public List<Long> invitedUsers(long callId) throws SQLException {
+        try(Connection c=dataSource.getConnection();PreparedStatement p=c.prepareStatement("SELECT user_id FROM chatflow.group_call_participants WHERE call_id=? AND status='INVITED'")) {
+            p.setLong(1,callId);List<Long> ids=new ArrayList<>();try(ResultSet r=p.executeQuery()){while(r.next())ids.add(r.getLong(1));}return ids;
+        }
+    }
+
+    /** Ends every unfinished group call; used when the server starts. */
+    public void endAllActive() throws SQLException {
+        try(Connection c=dataSource.getConnection();Statement s=c.createStatement()) {
+            c.setAutoCommit(false);
+            s.executeUpdate("UPDATE chatflow.group_calls SET status='ENDED',ended_at=CURRENT_TIMESTAMP WHERE status IN ('RINGING','ACTIVE')");
+            s.executeUpdate("UPDATE chatflow.group_call_participants SET status='LEFT',left_at=CURRENT_TIMESTAMP WHERE status IN ('JOINED','INVITED')");
+            c.commit();
         }
     }
 
