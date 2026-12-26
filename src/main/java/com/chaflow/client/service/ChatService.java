@@ -20,6 +20,8 @@ public final class ChatService {
     public Map<String,Object> createGroup(String token,String name,List<Long> ids)throws IOException{return socket.createGroup(token,name,ids);}
     public Map<String,Object> addGroupMember(String token,long conversation,long user)throws IOException{return socket.addGroupMember(token,conversation,user);}
     public List<Map<String,Object>> groupMembers(String token,long conversation)throws IOException{return socket.groupMembers(token,conversation);}
+    public Map<String,Object> removeGroupMember(String token,long conversation,long user)throws IOException{return socket.removeGroupMember(token,conversation,user);}
+    public Map<String,Object> renameGroup(String token,long conversation,String name)throws IOException{return socket.renameGroup(token,conversation,name);}
     public long openDirect(String token,long id)throws IOException{return socket.openDirect(token,id);}
     public List<Map<String,Object>> messages(String token,long id)throws IOException{return socket.messages(token,id);}
     public Map<String,Object> sendMessage(String token,long id,String body)throws IOException{return socket.sendMessage(token,id,body);}

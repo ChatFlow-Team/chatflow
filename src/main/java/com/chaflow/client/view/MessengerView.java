@@ -175,10 +175,7 @@ public final class MessengerView {
     private void serverEvent(Map<String, Object> event) {
         switch (text(event, "event")) {
             case "CONNECTED" -> onUi(() -> { page.call("liveConnectionRestored"); refresh(); });
-            case "GROUP_CONVERSATION_UPDATED" -> onUi(() -> {
-                refreshConversations();
-                if (selectedId > 0) loadHistory();
-            });
+            case "GROUP_CONVERSATION_UPDATED" -> onUi(this::refreshConversations);
             case "MESSAGE_RECEIVED" -> {
                 if (!(event.get("data") instanceof Map<?, ?> data)) return;
                 long conversationId = number(data, "conversationId");
@@ -218,6 +215,7 @@ public final class MessengerView {
                     updateGroupCallParticipants();
                     if (!groupParticipantNames.containsKey(joinedId)) loadGroupParticipantNames();
                     updateGroupCallState("Un participant a rejoint l’appel.");
+                    page.call("showStatus", "Un participant a rejoint l’appel de groupe.", "info");
                     if (joinedId != account.userId()) startGroupPeer(joinedId);
                 });
             }
@@ -230,6 +228,7 @@ public final class MessengerView {
                     closeGroupPeer(leftId);
                     updateGroupCallParticipants();
                     updateGroupCallState("Un participant a quitté l’appel.");
+                    page.call("showStatus", "Un participant a quitté l’appel de groupe.", "info");
                 });
             }
             case "GROUP_CALL_ENDED" -> {
@@ -273,6 +272,10 @@ public final class MessengerView {
                         page.call("updateConversations", json);
                     }
 
+                    if (selectedId > 0 && rows.stream().noneMatch(row -> number(row, "id") == selectedId)) {
+                        selectedId = -1;
+                        page.call("clearSelectedConversation");
+                    }
                     if (selectedId < 0 && !rows.isEmpty()) {
                         select(rows.getFirst());
                     }
@@ -528,18 +531,89 @@ public final class MessengerView {
             });
         }
 
-        public void addGroupMember(String conversationId, String phone) {
+        public void addGroupMember(String conversationId, String userId) {
+            run(() -> {
+                try {
+                    long id = Long.parseLong(conversationId), target = Long.parseLong(userId);
+                    Map<String,Object> member = chat.addGroupMember(account.token(), id, target);
+                    String updatedMembers = JSON.writeValueAsString(chat.groupMembers(account.token(), id));
+                    onUi(() -> {
+                        refreshConversations();
+                        page.call("showGroupMembers", updatedMembers);
+                        page.call("closeAddGroupMemberDialog");
+                        status(text(member, "displayName") + " a été ajouté au groupe.");
+                    });
+                } catch (Exception error) { onUi(() -> status("Ajout du membre impossible : " + errorMessage(error))); }
+            });
+        }
+
+        public void loadGroupMembers(String conversationId) {
+            run(() -> {
+                try {
+                    long id=Long.parseLong(conversationId);
+                    List<Map<String,Object>> members=chat.groupMembers(account.token(),id);
+                    String payload=JSON.writeValueAsString(members);
+                    onUi(() -> page.call("showGroupMembers",payload));
+                } catch(Exception error) { onUi(() -> status("Impossible de charger les membres : "+errorMessage(error))); }
+            });
+        }
+
+        public void loadGroupContacts(String conversationId) {
+            run(() -> {
+                try {
+                    List<Map<String,Object>> contacts = chat.friends(account.token());
+                    List<Map<String,Object>> members = chat.groupMembers(account.token(), Long.parseLong(conversationId));
+                    Set<String> existing = new HashSet<>();
+                    for (Map<String,Object> member : members) existing.add(String.valueOf(member.get("id")));
+                    contacts.removeIf(contact -> existing.contains(String.valueOf(contact.get("id"))));
+                    String payload = JSON.writeValueAsString(contacts);
+                    onUi(() -> page.call("showGroupContactChoices", payload));
+                } catch (Exception error) { onUi(() -> status("Impossible de charger les contacts : " + errorMessage(error))); }
+            });
+        }
+
+        public void renameGroup(String conversationId, String name) {
             run(() -> {
                 try {
                     long id = Long.parseLong(conversationId);
-                    List<Long> matches = resolvePhoneNumbers(phone);
-                    if (matches.size() != 1) throw new IllegalArgumentException("Aucun compte ChatFlow ne correspond exactement à ce numéro.");
-                    Map<String,Object> member = chat.addGroupMember(account.token(), id, matches.get(0));
+                    Map<String,Object> updated = chat.renameGroup(account.token(), id, name);
+                    if (!Boolean.TRUE.equals(updated.get("updated"))) throw new IllegalStateException("Le serveur n’a pas confirmé le changement du nom.");
+                    onUi(() -> { refreshConversations(); status("Nom du groupe modifié."); page.call("updateGroupName", text(updated, "displayName")); });
+                } catch (Exception error) { onUi(() -> status("Modification du nom impossible : " + errorMessage(error))); }
+            });
+        }
+
+        public void removeGroupMember(String conversationId,String userId) {
+            run(() -> {
+                try {
+                    long id=Long.parseLong(conversationId), target=Long.parseLong(userId);
+                    Map<String,Object> result=chat.removeGroupMember(account.token(),id,target);
+                    if (!Boolean.TRUE.equals(result.get("removed")))
+                        throw new IllegalStateException("Le serveur n’a pas confirmé la suppression du membre.");
+                    // Fetch the updated member list in the same worker, after the removal commit.
+                    // This avoids racing a second socket request against the removal request.
+                    String updatedMembers = null;
+                    if (target != account.userId()) {
+                        updatedMembers = JSON.writeValueAsString(chat.groupMembers(account.token(),id));
+                    }
+                    final String membersPayload = updatedMembers;
                     onUi(() -> {
                         refreshConversations();
-                        status(text(member, "displayName") + " a été ajouté au groupe. Il peut rejoindre le prochain appel de groupe.");
+                        if(target==account.userId()) {
+                            status("Vous avez quitté le groupe.");
+                            if(selectedId==id) { selectedId=-1; page.call("clearSelectedConversation"); }
+                        } else {
+                            page.call("showGroupMembers",membersPayload);
+                            status("Membre supprimé du groupe.");
+                        }
                     });
-                } catch (Exception error) { onUi(() -> status("Ajout du membre impossible : " + errorMessage(error))); }
+                } catch(Exception error) {
+                    onUi(() -> {
+                        if (selectedId > 0 && String.valueOf(selectedId).equals(conversationId))
+                            loadGroupMembers(conversationId); // Re-enable the row action after a failed request.
+                        status("Suppression impossible : "+errorMessage(error));
+                    });
+                }
             });
         }
 
@@ -986,6 +1060,10 @@ public final class MessengerView {
         activeGroupCallConversationId = number(data, "conversationId");
         activeGroupCallCreatorId = number(data, "createdBy");
         activeGroupCallType = text(data, "type");
+        String groupName = conversations.stream()
+                .filter(row -> number(row, "id") == activeGroupCallConversationId)
+                .map(row -> text(row, "displayName")).findFirst().orElse("Groupe ChatFlow");
+        page.call("groupCallNotification", activeGroupCallType, groupName);
         Alert invitation = new Alert(Alert.AlertType.CONFIRMATION);
         invitation.setTitle("Invitation à un appel de groupe");
         invitation.setHeaderText("Appel " + ("VIDEO".equalsIgnoreCase(activeGroupCallType) ? "vidéo" : "audio") + " de groupe");

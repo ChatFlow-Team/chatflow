@@ -192,6 +192,77 @@ public final class ChatDAO {
         }
     }
 
+    public Map<String,Object> removeGroupMember(long actor, long conversation, long target) throws SQLException {
+        if (actor <= 0 || conversation <= 0 || target <= 0)
+            throw new IllegalArgumentException("Identifiant de groupe ou de membre invalide.");
+        try (Connection c = dataSource.getConnection()) {
+            c.setAutoCommit(false);
+            try {
+                // Lock and validate the caller first. This avoids relying on an UPDATE
+                // with a self-referencing subquery, which was failing on some PostgreSQL setups.
+                String actorSql = "SELECT p.role FROM chatflow.participant p " +
+                    "JOIN chatflow.conversation conv ON conv.id_conversation=p.id_conversation " +
+                    "WHERE p.id_conversation=? AND p.id_utilisateur=? " +
+                    "AND p.date_sortie IS NULL AND conv.nature='GROUPE' FOR UPDATE OF p";
+                String actorRole;
+                try (PreparedStatement p = c.prepareStatement(actorSql)) {
+                    p.setLong(1, conversation);
+                    p.setLong(2, actor);
+                    try (ResultSet r = p.executeQuery()) {
+                        if (!r.next()) throw new IllegalArgumentException("Vous ne faites plus partie de ce groupe.");
+                        actorRole = Objects.toString(r.getString(1), "").trim();
+                    }
+                }
+                if (actor != target && !"ADMIN".equalsIgnoreCase(actorRole))
+                    throw new IllegalArgumentException("Seul un administrateur peut supprimer un autre membre.");
+
+                // Do not allow an admin to remove another admin; they must leave themselves.
+                String targetSql = "SELECT role FROM chatflow.participant WHERE id_conversation=? " +
+                    "AND id_utilisateur=? AND date_sortie IS NULL FOR UPDATE";
+                String targetRole;
+                try (PreparedStatement p = c.prepareStatement(targetSql)) {
+                    p.setLong(1, conversation);
+                    p.setLong(2, target);
+                    try (ResultSet r = p.executeQuery()) {
+                        if (!r.next()) throw new IllegalArgumentException("Ce membre ne fait déjà plus partie du groupe.");
+                        targetRole = Objects.toString(r.getString(1), "").trim();
+                    }
+                }
+                if (actor != target && "ADMIN".equalsIgnoreCase(targetRole))
+                    throw new IllegalArgumentException("Vous ne pouvez pas supprimer un autre administrateur.");
+
+                try (PreparedStatement p = c.prepareStatement(
+                        "UPDATE chatflow.participant SET date_sortie=CURRENT_TIMESTAMP " +
+                        "WHERE id_conversation=? AND id_utilisateur=? AND date_sortie IS NULL")) {
+                    p.setLong(1, conversation);
+                    p.setLong(2, target);
+                    if (p.executeUpdate() != 1)
+                        throw new IllegalArgumentException("La suppression du membre n'a pas été effectuée.");
+                }
+                c.commit();
+                return Map.of("conversationId", conversation, "userId", target, "removed", true);
+            } catch (Exception e) {
+                c.rollback();
+                if (e instanceof SQLException sqlError) throw sqlError;
+                if (e instanceof RuntimeException runtime) throw runtime;
+                throw new SQLException(e);
+            }
+        }
+    }
+
+    public Map<String,Object> renameGroup(long actor, long conversation, String newName) throws SQLException {
+        String name = newName == null ? "" : newName.trim();
+        if (name.isEmpty() || name.length() > 80) throw new IllegalArgumentException("Le nom doit contenir de 1 à 80 caractères.");
+        String sql = "UPDATE chatflow.conversation c SET group_name=? WHERE c.id_conversation=? AND c.nature='GROUPE' " +
+            "AND EXISTS (SELECT 1 FROM chatflow.participant p WHERE p.id_conversation=c.id_conversation " +
+            "AND p.id_utilisateur=? AND p.role='ADMIN' AND p.date_sortie IS NULL)";
+        try (Connection c = dataSource.getConnection(); PreparedStatement p = c.prepareStatement(sql)) {
+            p.setString(1, name); p.setLong(2, conversation); p.setLong(3, actor);
+            if (p.executeUpdate() != 1) throw new IllegalArgumentException("Seul un administrateur actif peut modifier le nom du groupe.");
+        }
+        return Map.of("conversationId", conversation, "displayName", name, "updated", true);
+    }
+
     public List<Map<String,Object>> groupMembers(long actor, long conversation) throws SQLException {
         requireMember(actor, conversation);
         String sql = "SELECT u.id_utilisateur,u.pseudo,u.nom_affiche,u.numero_telephone,u.statut,p.role FROM chatflow.conversation c JOIN chatflow.participant p ON p.id_conversation=c.id_conversation AND p.date_sortie IS NULL JOIN chatflow.utilisateur u ON u.id_utilisateur=p.id_utilisateur WHERE c.id_conversation=? AND c.nature='GROUPE' ORDER BY CASE p.role WHEN 'ADMIN' THEN 0 ELSE 1 END,u.nom_affiche";

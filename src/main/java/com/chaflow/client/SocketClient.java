@@ -93,6 +93,12 @@ public final class SocketClient implements AutoCloseable {
     public List<Map<String,Object>> groupMembers(String token, long conversationId) throws IOException {
         return list("GROUP_MEMBERS", token, Long.toString(conversationId));
     }
+    public Map<String,Object> removeGroupMember(String token,long conversationId,long userId)throws IOException {
+        return object("GROUP_REMOVE_MEMBER",token,Long.toString(conversationId),Long.toString(userId));
+    }
+    public Map<String,Object> renameGroup(String token,long conversationId,String name)throws IOException {
+        return object("GROUP_RENAME",token,Long.toString(conversationId),name);
+    }
 
     public List<Map<String, Object>> messages(String token, long conversation) throws IOException {
         return list("MESSAGES", token, Long.toString(conversation));

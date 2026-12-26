@@ -150,7 +150,10 @@ function functionalIcon(kind) {
     camera: 'M3 6h12v12H3z M15 10l6-4v12l-6-4',
     phone: 'M6 3l4 4-3 3a15 15 0 0 0 7 7l3-3 4 4-2 3C10 22 2 14 3 5z',
     attachment: 'M8 12l7-7a4 4 0 0 1 6 6L10 22a6 6 0 0 1-8-8L13 3 M5 17L16 6',
-    stop: 'M6 6h12v12H6z'
+    stop: 'M6 6h12v12H6z',
+    users: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8 M20 8v6 M23 11h-6',
+    trash: 'M3 6h18 M8 6V4h8v2 M19 6l-1 14H6L5 6 M10 11v5 M14 11v5',
+    logout: 'M10 17l5-5-5-5 M15 12H3 M21 3v18'
   };
   const svg = downloadIcon();
   svg.classList.add('functional-icon');
@@ -215,68 +218,63 @@ let statusTimer;
 function showStatus(message, type = 'info', showRetry = false) {
   const status = byId('status');
   clearTimeout(statusTimer);
+  const cleanMessage = String(message || '').trim();
 
-  status.replaceChildren();
-  status.hidden = !message;
-
-  status.classList.add('notification');
-  status.classList.remove(
-      'notification-success',
-      'notification-error',
-      'notification-info'
-  );
-
-  if (!message) return;
-
-  status.classList.add(`notification-${type}`);
-
-  const icon = element(
-      'span',
-      'notification-icon',
-      type === 'success' ? '✓' :
-          type === 'error' ? '✕' : 'ℹ'
-  );
-
-  const text = element(
-      'span',
-      'notification-text',
-      message
-  );
-
-  text.title = message;
-  status.append(icon, text);
-
-  // Bouton Réessayer
-  if (showRetry && failedAttachment) {
-    const retry = element(
-        'button',
-        'notification-retry',
-        'Réessayer'
-    );
-
-    retry.type = 'button';
-    retry.addEventListener('click', retryAttachment);
-
-    status.append(retry);
+  // Ignore noisy transport/presence messages; real call invitations have their own toast.
+  if (cleanMessage && /^(connexion|connection).*\b(établi|établie|réussi|réussie)\b/i.test(cleanMessage)) {
+    status.hidden = true;
+    status.replaceChildren();
+    return;
   }
 
-  // Bouton fermer
-  const close = element(
-      'button',
-      'notification-close',
-      '×'
-  );
+  status.replaceChildren();
+  status.hidden = !cleanMessage;
+  status.classList.remove('notification-success','notification-error','notification-info','notification-leave');
+  if (!cleanMessage) return;
 
+  status.classList.add('notification', `notification-${type}`);
+  const icon = element('span','notification-icon',
+      type === 'success' ? '✓' : type === 'error' ? '✕' : 'ℹ');
+  const text = element('span','notification-text',cleanMessage);
+  text.title = cleanMessage;
+  status.append(icon,text);
+
+  if (showRetry && failedAttachment) {
+    const retry = element('button','notification-retry','Réessayer');
+    retry.type = 'button';
+    retry.addEventListener('click',retryAttachment);
+    status.append(retry);
+  }
+  const close = element('button','notification-close','×');
   close.type = 'button';
-  close.setAttribute('aria-label', 'Fermer la notification');
-
-  close.addEventListener('click', () => {
-    status.hidden = true;
-  });
-
+  close.setAttribute('aria-label','Fermer la notification');
+  close.addEventListener('click',dismissStatus);
   status.append(close);
-  if (type === 'success') statusTimer = setTimeout(() => { status.hidden = true; }, 4500);
+  status.hidden = false;
+  status.classList.remove('notification-enter');
+  void status.offsetWidth;
+  status.classList.add('notification-enter');
+  statusTimer = setTimeout(dismissStatus,6000);
 }
+
+function dismissStatus() {
+  const status = byId('status');
+  clearTimeout(statusTimer);
+  if (status.hidden) return;
+  status.classList.remove('notification-enter');
+  status.classList.add('notification-leave');
+  setTimeout(() => {
+    status.hidden = true;
+    status.classList.remove('notification-leave');
+    status.replaceChildren();
+  },220);
+}
+
+window.groupCallNotification = function(kind, groupName) {
+  const isVideo = String(kind || '').toUpperCase() === 'VIDEO';
+  showStatus((isVideo ? 'Appel vidéo' : 'Appel audio') + ' de groupe' +
+      (groupName ? ' · ' + groupName : '') + ' : invitation reçue.', 'info');
+};
 
 // --------------------------------------------------
 // TRANSFERT DES PIECES JOINTES (les fonctions manquaient dans cette version)
@@ -779,8 +777,37 @@ function renderConversations() {
   }
 }
 
+function renderGroups() {
+  const list = byId('groups');
+  if (!list) return;
+  list.replaceChildren();
+  const groups = conversations.filter(item => String(item.nature || '').toUpperCase() === 'GROUPE');
+  if (!groups.length) {
+    list.append(element('li', 'px-2 py-2 text-xs text-muted', 'Aucun groupe pour le moment.'));
+    return;
+  }
+  for (const group of groups) {
+    const item = element('li', 'mb-1');
+    const button = element('button', 'conversation-row w-full');
+    button.type = 'button';
+    button.dataset.conversation = group.id;
+    if (String(group.id) === String(selectedId)) button.setAttribute('aria-current', 'true');
+    const groupAvatar = element('span', 'avatar conversation-avatar h-[32px] w-[32px]');
+    groupAvatar.append(functionalIcon('users'));
+    button.append(
+      groupAvatar,
+      element('span', 'min-w-0 flex-1 truncate text-left text-[13px] font-semibold', conversationName(group)),
+      element('span', 'text-[10px] text-muted', 'Groupe')
+    );
+    button.addEventListener('click', () => window.chatflow.select(group.id));
+    item.append(button);
+    list.append(item);
+  }
+}
+
 function updateConversations(payload) {
   conversations = JSON.parse(payload);
+  renderGroups();
 
   const current = conversations.find(
       conversation => conversation.id === selectedId
@@ -841,6 +868,7 @@ function selectConversation(id, name, username, status) {
     }
 
     selectedId = id;
+    renderGroups();
 
     message.value = drafts.get(id) || '';
     message.disabled = false;
@@ -1279,7 +1307,8 @@ function messageFinished(id, body, successful) {
 window.chatflowReady = function () {
   [['attach', 'attachment'], ['voice-record', 'microphone'], ['video-record', 'camera'],
     ['audio-call', 'phone'], ['video-call', 'camera'], ['group-audio-call', 'phone'],
-    ['group-video-call', 'camera']].forEach(([id, kind]) => setFunctionalIcon(byId(id), kind));
+    ['group-video-call', 'camera'], ['manage-group', 'users']]
+      .forEach(([id, kind]) => setFunctionalIcon(byId(id), kind));
   voiceRecord.addEventListener('click', toggleVoiceRecording);
   byId('voice-cancel').addEventListener('click', () => { window.chatflow.cancelVoiceRecording(); resetVoiceControls(); });
   byId('voice-send').addEventListener('click', () => { byId('voice-send').disabled = true; byId('voice-cancel').disabled = true; voiceState = 'sending'; byId('voice-draft').querySelectorAll('audio').forEach(audio => audio.pause()); window.chatflow.sendVoiceRecording(); });
@@ -1357,13 +1386,42 @@ window.chatflowReady = function () {
     createDialog.close(); byId('create-group-form').reset();
   });
   const addMemberDialog = byId('add-group-member-dialog');
-  byId('manage-group').addEventListener('click', () => addMemberDialog.showModal());
+  const manageDialog = byId('manage-group-dialog');
+  const openGroupInfo = () => {
+    if (!selectedId) return;
+    const current = conversations.find(item => String(item.id) === String(selectedId));
+    if (!current || String(current.nature || '').toUpperCase() !== 'GROUPE') return;
+    byId('edit-group-name').value = conversationName(current);
+    byId('group-info-name').textContent = conversationName(current);
+    manageDialog.showModal();
+    window.chatflow.loadGroupMembers(String(selectedId));
+  };
+  byId('manage-group').addEventListener('click', openGroupInfo);
+  // WhatsApp-like group information: clicking the group avatar or title opens details.
+  for (const trigger of [byId('contact-avatar'), byId('contact-name')]) {
+    trigger.addEventListener('click', openGroupInfo);
+    trigger.addEventListener('keydown', event => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        openGroupInfo();
+      }
+    });
+  }
+  byId('close-manage-group').addEventListener('click', () => manageDialog.close());
+  byId('done-manage-group').addEventListener('click', () => manageDialog.close());
+  byId('open-add-group-member').addEventListener('click', () => { manageDialog.close(); addMemberDialog.showModal(); byId('search-group-contact').value=''; byId('add-group-contact-list').replaceChildren(element('p','text-sm text-muted','Chargement des contacts…')); window.chatflow.loadGroupContacts(String(selectedId)); });
+  byId('leave-group').addEventListener('click', () => {
+    if (!selectedId || !confirm('Voulez-vous vraiment quitter ce groupe ?')) return;
+    window.chatflow.removeGroupMember(String(selectedId), String(accountId));
+    manageDialog.close();
+  });
   byId('cancel-add-group-member').addEventListener('click', () => addMemberDialog.close());
   byId('close-add-group-member').addEventListener('click', () => addMemberDialog.close());
-  byId('add-group-member-form').addEventListener('submit', event => {
-    event.preventDefault(); const phone = byId('new-member-phone').value.trim();
-    if (!phone) return; window.chatflow.addGroupMember(String(selectedId), phone);
-    addMemberDialog.close(); byId('add-group-member-form').reset();
+  byId('search-group-contact').addEventListener('input', () => filterGroupContactChoices());
+  byId('save-group-name').addEventListener('click', () => {
+    const name = byId('edit-group-name').value.trim();
+    if (!selectedId || !name) { showStatus('Saisissez un nom de groupe.', 'error'); return; }
+    window.chatflow.renameGroup(String(selectedId), name);
   });
   byId('accept-call').addEventListener('click', () => {
     const callId = byId('incoming-call').dataset.callId;
@@ -1386,6 +1444,84 @@ window.chatflowReady = function () {
   window.chatflow.ready();
 };
 
+window.showGroupMembers = function (payload) {
+  const host = byId('group-member-list');
+  host.replaceChildren();
+  let members = [];
+  try { members = JSON.parse(payload || '[]'); } catch (_) {}
+  if (!members.length) { host.append(element('p','text-sm text-muted','Aucun membre dans ce groupe.')); return; }
+  const current = members.find(member => String(member.id) === String(accountId));
+  const isAdmin = current && String(current.role || '').toUpperCase() === 'ADMIN';
+  byId('edit-group-name').disabled = !isAdmin;
+  byId('save-group-name').disabled = !isAdmin;
+  byId('edit-group-name').placeholder = isAdmin ? 'Nom du groupe' : 'Réservé aux administrateurs';
+  for (const member of members) {
+    const row = element('div','flex items-center gap-3 rounded-lg border border-line p-2');
+    const details = element('div','min-w-0 flex-1');
+    details.append(element('p','truncate text-sm font-semibold',member.displayName || member.username || 'Membre'));
+    details.append(element('p','truncate text-xs text-muted',(member.phone || '') + (member.role === 'ADMIN' ? ' · Administrateur' : '')));
+    row.append(element('span','avatar h-9 w-9',initials(member.displayName || member.username || '?')),details);
+    if (isAdmin && String(member.role || '').toUpperCase() !== 'ADMIN') {
+      const remove = element('button','secondary group-member-remove !h-8 !px-2 !text-xs inline-flex items-center gap-1');
+      remove.type='button';
+      remove.append(functionalIcon('trash'), element('span','', 'Supprimer'));
+      remove.setAttribute('aria-label', 'Supprimer ' + (member.displayName || member.username) + ' du groupe');
+      remove.addEventListener('click', () => {
+        if (remove.disabled || !confirm('Supprimer ' + (member.displayName || member.username) + ' de ce groupe ?')) return;
+        remove.disabled = true;
+        remove.replaceChildren(element('span','', 'Suppression…'));
+        window.chatflow.removeGroupMember(String(selectedId), String(member.id));
+      });
+      row.append(remove);
+    }
+    host.append(row);
+  }
+};
+window.showGroupContactChoices = function (payload) {
+  const host = byId('add-group-contact-list'); host.replaceChildren();
+  let contacts = []; try { contacts = JSON.parse(payload || '[]'); } catch (_) {}
+  if (!contacts.length) { host.append(element('p','text-sm text-muted','Aucun contact disponible à ajouter.')); return; }
+  for (const contact of contacts) {
+    const row = element('button','group-contact-choice flex w-full items-center gap-3 rounded-lg border border-line p-2 text-left hover:bg-surface');
+    row.type = 'button'; row.dataset.search = [contact.displayName,contact.username,contact.phone].join(' ').toLowerCase();
+    row.append(element('span','avatar h-9 w-9',initials(contact.displayName || contact.username || '?')));
+    const details = element('span','min-w-0 flex-1');
+    details.append(element('span','block truncate text-sm font-semibold',contact.displayName || contact.username || 'Contact'));
+    details.append(element('span','block truncate text-xs text-muted',(contact.username ? '@'+contact.username+' · ' : '')+(contact.phone || '')));
+    row.append(details,element('span','text-xs font-semibold text-action','Ajouter'));
+    row.addEventListener('click', () => { if (!row.disabled) { row.disabled = true; row.lastChild.textContent='Ajout…'; window.chatflow.addGroupMember(String(selectedId),String(contact.id)); } });
+    host.append(row);
+  }
+  filterGroupContactChoices();
+};
+function filterGroupContactChoices() {
+  const query = (byId('search-group-contact')?.value || '').trim().toLowerCase();
+  const rows = [...(byId('add-group-contact-list')?.querySelectorAll('.group-contact-choice') || [])];
+  let visible = 0;
+  for (const row of rows) { const show = !query || row.dataset.search.includes(query); row.hidden = !show; if (show) visible++; }
+  let empty = byId('no-group-contact-match');
+  if (!visible && rows.length) { if (!empty) { empty = element('p','text-sm text-muted','Aucun contact ne correspond à votre recherche.'); empty.id='no-group-contact-match'; byId('add-group-contact-list').append(empty); } }
+  else if (empty) empty.remove();
+}
+window.closeAddGroupMemberDialog = function () {
+  byId('add-group-member-dialog').close();
+  byId('manage-group-dialog').showModal();
+  if (selectedId) window.chatflow.loadGroupMembers(String(selectedId));
+};
+window.updateGroupName = function (name) {
+  byId('contact-name').textContent = name;
+  byId('edit-group-name').value = name;
+  byId('group-info-name').textContent = name;
+};
+window.clearSelectedConversation = function () {
+  selectedId = null;
+  byId('contact-name').textContent = 'Sélectionnez une conversation';
+  byId('contact-detail').textContent = '';
+  byId('messages').replaceChildren();
+  message.value = '';
+  message.disabled = true; send.disabled = true; attach.disabled = true;
+  renderConversations();
+};
 window.incomingCall = function (callId, label, name) {
   const panel = byId('incoming-call');
   panel.dataset.callId = String(callId);
@@ -1499,21 +1635,17 @@ function refreshSearch() {
 
 function liveConnectionFailed(message) {
   const banner = byId('live-status');
-  banner.textContent =
-      'Connexion temps réel interrompue. Nouvelle tentative automatique en cours… ' +
-      message;
-  banner.hidden = false;
+  banner.hidden = true;
   banner.dataset.state = 'reconnecting';
+  showStatus('Connexion temps réel interrompue. Nouvelle tentative automatique en cours.', 'error');
 }
 
 function liveConnectionRestored() {
+  // A successful socket reconnection is a normal background event, not a user notification.
   const banner = byId('live-status');
-  banner.textContent = 'Connexion temps réel rétablie.';
+  banner.hidden = true;
+  banner.textContent = '';
   banner.dataset.state = 'connected';
-  banner.hidden = false;
-  window.setTimeout(() => {
-    if (banner.dataset.state === 'connected') banner.hidden = true;
-  }, 3500);
 }
 
 // --------------------------------------------------

@@ -19,7 +19,9 @@ public final class ChatController {
     public long openDirectConversation(long me,long other)throws SQLException{return service.openDirectConversation(me,other);}
     public Map<String,Object> createGroup(long owner,String name,List<Long> members)throws SQLException{return service.createGroup(owner,name,members);}
     public Map<String,Object> addGroupMember(long actor,long conversation,long target)throws SQLException{return service.addGroupMember(actor,conversation,target);}
+    public Map<String,Object> removeGroupMember(long actor,long conversation,long target)throws SQLException{return service.removeGroupMember(actor,conversation,target);}
     public List<Map<String,Object>> groupMembers(long actor,long conversation)throws SQLException{return service.groupMembers(actor,conversation);}
+    public Map<String,Object> renameGroup(long actor,long conversation,String name)throws SQLException{return service.renameGroup(actor,conversation,name);}
     public List<Map<String,Object>> conversations(long me)throws SQLException{return service.conversations(me);}
     public List<Map<String,Object>> messages(long me,long conversation,int limit)throws SQLException{return service.messages(me,conversation,limit);}
     public Map<String,Object> sendMessage(long me,long conversation,String content)throws SQLException{return service.sendMessage(me,conversation,content);}

@@ -52,6 +52,14 @@ public final class ChatService {
         if (conversation <= 0 || target <= 0) throw new IllegalArgumentException("Groupe ou participant invalide.");
         return repository.addGroupMember(actor,conversation,target);
     }
+    public Map<String,Object> removeGroupMember(long actor,long conversation,long target)throws SQLException {
+        if (conversation <= 0 || target <= 0) throw new IllegalArgumentException("Groupe ou participant invalide.");
+        return repository.removeGroupMember(actor,conversation,target);
+    }
+    public Map<String,Object> renameGroup(long actor,long conversation,String name)throws SQLException {
+        if (conversation <= 0) throw new IllegalArgumentException("Groupe invalide.");
+        return repository.renameGroup(actor,conversation,name);
+    }
     public List<Map<String,Object>> groupMembers(long actor,long conversation)throws SQLException {
         if (conversation <= 0) throw new IllegalArgumentException("Groupe invalide.");
         return repository.groupMembers(actor,conversation);

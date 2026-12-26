@@ -14,7 +14,10 @@ public final class ChatController {
     public long openDirect(String token,long userId)throws IOException{return service.openDirect(token,userId);}
     public Map<String,Object> createGroup(String token,String name,List<Long> ids)throws IOException{return service.createGroup(token,name,ids);}
     public Map<String,Object> addGroupMember(String token,long conversation,long user)throws IOException{return service.addGroupMember(token,conversation,user);}
+    public Map<String,Object> removeGroupMember(String token,long conversation,long user)throws IOException{return service.removeGroupMember(token,conversation,user);}
     public List<Map<String,Object>> groupMembers(String token,long conversation)throws IOException{return service.groupMembers(token,conversation);}
+    public Map<String,Object> renameGroup(String token,long conversation,String name)throws IOException{return service.renameGroup(token,conversation,name);}
+    public List<Map<String,Object>> friends(String token)throws IOException{return service.friends(token);}
     public List<Map<String,Object>> messages(String token,long conversationId)throws IOException{return service.messages(token,conversationId);}
     public Map<String,Object> sendMessage(String token,long conversationId,String body)throws IOException{return service.sendMessage(token,conversationId,body);}
     /** Uploads a file attachment to a conversation through the chat service. */
