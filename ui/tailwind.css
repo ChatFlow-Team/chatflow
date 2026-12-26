@@ -299,3 +299,56 @@
 
 .group-dialog{width:min(92vw,460px);margin:auto;border:1px solid #d5d9e4;border-radius:16px;padding:22px;background:#fff;color:#191b32;box-shadow:0 24px 70px #10122640}.group-dialog::backdrop{background:#10122699;backdrop-filter:blur(3px)}.group-dialog textarea{resize:vertical}.group-dialog form{display:block}.group-dialog button{cursor:pointer}
 .group-dialog textarea.auth-input{height:6rem;padding-top:.5rem;padding-bottom:.5rem}
+
+/* Keep group creation responsive without changing the other group dialog. */
+#create-group-dialog {
+  width:min(92vw,36rem);
+  height:min(38rem,calc(100vh - 2rem));
+  min-width:min(20rem,92vw);
+  min-height:min(28rem,calc(100vh - 2rem));
+  max-width:calc(100vw - 2rem);
+  max-height:calc(100vh - 2rem);
+  resize:both;
+  overflow:hidden;
+}
+#create-group-form {
+  display:flex;
+  flex-direction:column;
+  height:100%;
+  min-width:0;
+  min-height:0;
+}
+#create-group-form > * { flex-shrink:0; min-width:0; }
+#create-group-form > fieldset {
+  display:flex;
+  flex-direction:column;
+  flex:1 1 0%;
+  min-height:0;
+}
+#create-group-form > div:first-child { gap:1rem; }
+#create-group-form > div:last-child { flex-wrap:wrap; }
+#close-create-group { flex-shrink:0; opacity:1; background:#eee9ff; }
+#group-contact-options {
+  flex:1 1 0%;
+  min-height:0;
+  max-height:none;
+  min-width:0;
+  scrollbar-gutter:stable;
+  scrollbar-width:thin;
+  scrollbar-color:#b6a5e5 #f6f7fb;
+}
+#group-contact-options > label {
+  display:grid;
+  grid-template-columns:auto minmax(0,1fr);
+  column-gap:.5rem;
+  row-gap:.25rem;
+  width:100%;
+}
+#group-contact-options > label > input { grid-row:1 / span 2; align-self:center; }
+#group-contact-options > label > span { min-width:0; overflow-wrap:anywhere; }
+#group-contact-options > label > span:last-child { grid-column:2; margin-left:0; }
+#group-contact-options > label:last-child { border-bottom:0; }
+#group-contact-options::-webkit-scrollbar { width:6px; }
+#group-contact-options::-webkit-scrollbar-track { background:#f6f7fb; border-radius:999px; }
+#group-contact-options::-webkit-scrollbar-thumb { background:#b6a5e5; border-radius:999px; }
+#group-contact-options::-webkit-scrollbar-thumb:hover { background:#6042ce; }
