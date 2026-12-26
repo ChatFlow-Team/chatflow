@@ -120,6 +120,69 @@ class SocketClientTest {
     }
 
     @Test
+    void eventListenerReconnectsAfterResetAndDeliversSubsequentCallEvents() throws Exception {
+        try (ServerSocket server = new ServerSocket(0);
+             SocketClient client = new SocketClient("127.0.0.1", server.getLocalPort())) {
+            server.setSoTimeout(4000);
+            var events = new java.util.concurrent.LinkedBlockingQueue<java.util.Map<String, Object>>();
+            var errors = new java.util.concurrent.LinkedBlockingQueue<Exception>();
+            try (var listener = client.listenEvents("session", events::add, errors::add)) {
+                try (Socket peer = server.accept()) {
+                    assertEquals(frame("EVENTS", "session"), reader(peer).readLine());
+                    writer(peer).println(frame("OK", "{}"));
+                    writer(peer).println(frame("EVENT", "{\"event\":\"CONNECTED\"}"));
+                    assertEquals(java.util.Map.of("event", "CONNECTED"), events.poll(2, TimeUnit.SECONDS));
+                    peer.setSoLinger(true, 0);
+                }
+                assertInstanceOf(IOException.class, errors.poll(2, TimeUnit.SECONDS));
+                try (Socket reconnected = server.accept()) {
+                    assertEquals(frame("EVENTS", "session"), reader(reconnected).readLine());
+                    writer(reconnected).println(frame("OK", "{}"));
+                    writer(reconnected).println(frame("EVENT", "{\"event\":\"CONNECTED\"}"));
+                    writer(reconnected).println(frame("EVENT",
+                            "{\"event\":\"CALL_ENDED\",\"data\":{\"callId\":42,\"status\":\"ENDED\"}}"));
+                    assertEquals(java.util.Map.of("event", "CONNECTED"), events.poll(2, TimeUnit.SECONDS));
+                    var ended = events.poll(2, TimeUnit.SECONDS);
+                    assertNotNull(ended);
+                    assertEquals("CALL_ENDED", ended.get("event"));
+                    var data = assertInstanceOf(java.util.Map.class, ended.get("data"));
+                    assertEquals(42L, ((Number) data.get("callId")).longValue());
+                    assertEquals("ENDED", data.get("status"));
+                    listener.close();
+                    reconnected.setSoTimeout(2000);
+                    assertNull(reader(reconnected).readLine());
+                    assertTrue(events.isEmpty());
+                    assertTrue(errors.isEmpty());
+                }
+            }
+        }
+    }
+
+    @Test
+    void resetDuringIceSignalIsATransportErrorAndNextRequestUsesANewSocket() throws Exception {
+        try (ServerSocket server = new ServerSocket(0);
+             SocketClient client = new SocketClient("127.0.0.1", server.getLocalPort())) {
+            server.setSoTimeout(3000);
+            var interrupted = CompletableFuture.supplyAsync(() -> assertThrows(IOException.class,
+                    () -> client.signalCall("session", 42, "ICE_CANDIDATE", "{\"candidate\":\"\"}")));
+            try (Socket peer = server.accept()) {
+                assertTrue(reader(peer).readLine().startsWith("CALL_SIGNAL\t"));
+                peer.setSoLinger(true, 0);
+            }
+            assertFalse(interrupted.get(2, TimeUnit.SECONDS) instanceof SocketClient.ServerException);
+            var retried = CompletableFuture.supplyAsync(() -> {
+                try { return client.signalCall("session", 42, "ICE_CANDIDATE", "{\"candidate\":\"\"}"); }
+                catch (IOException error) { throw new RuntimeException(error); }
+            });
+            try (Socket peer = server.accept()) {
+                assertTrue(reader(peer).readLine().startsWith("CALL_SIGNAL\t"));
+                writer(peer).println(frame("OK", "{\"sent\":true}"));
+            }
+            assertEquals(java.util.Map.of("sent", true), retried.get(2, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
     void malformedResponseIsACommunicationError() throws Exception {
         try (ServerSocket server = new ServerSocket(0);
              SocketClient client = new SocketClient("127.0.0.1", server.getLocalPort())) {

@@ -6,6 +6,8 @@ import dev.onvoid.webrtc.RTCSessionDescription;
 import dev.onvoid.webrtc.RTCSdpType;
 import dev.onvoid.webrtc.client.SignalMessage;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -24,5 +26,19 @@ class CallMediaSignalTest {
         assertEquals("OFFER", CallMediaSession.signalType(offer.toJson()));
         assertEquals("ANSWER", CallMediaSession.signalType(answer.toJson()));
         assertThrows(IllegalArgumentException.class, () -> CallMediaSession.signalType("{\"type\":\"unknown\"}"));
+    }
+
+    /** Signaling validation only: none of these cases establishes a native ICE transport. */
+    @ParameterizedTest(name = "Invalid ICE signaling envelope: {index}")
+    @ValueSource(strings = {
+            "{",
+            "[]",
+            "{}",
+            "{\"candidate\":42}",
+            "{\"candidate\":\"candidate:1 1 udp 1 127.0.0.1 9 typ host\",\"sdpMLineIndex\":-1}",
+            "{\"candidate\":\"candidate:1 1 udp 1 127.0.0.1 9 typ host\",\"sdpMLineIndex\":65536}"
+    })
+    void rejectsMalformedIceSignalingBeforeItCanBeRelayed(String payload) {
+        assertThrows(IllegalArgumentException.class, () -> CallMediaSession.signalType(payload));
     }
 }
