@@ -13,6 +13,7 @@ import com.chaflow.client.service.VoiceRecordingService;
 import com.chaflow.shared.AttachmentFiles;
 import com.fasterxml.jackson.core.json.JsonWriteFeature;
 import com.fasterxml.jackson.databind.json.JsonMapper;
+import dev.onvoid.webrtc.media.video.VideoDevice;
 import javafx.animation.KeyFrame;
 import javafx.animation.Timeline;
 import javafx.application.Platform;
@@ -20,6 +21,7 @@ import javafx.scene.Scene;
 import javafx.scene.control.Alert;
 import javafx.scene.control.Button;
 import javafx.scene.control.ButtonType;
+import javafx.scene.control.ChoiceDialog;
 import javafx.scene.control.Label;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
@@ -31,6 +33,7 @@ import javafx.geometry.Insets;
 import javafx.scene.web.WebView;
 import javafx.stage.FileChooser;
 import javafx.stage.Stage;
+import javafx.stage.Window;
 import javafx.util.Duration;
 
 import java.io.IOException;
@@ -47,8 +50,11 @@ import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.ArrayList;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 
@@ -94,6 +100,7 @@ public final class MessengerView {
     private Stage callStage;
     private Label callStateLabel;
     private Label callDurationLabel;
+    private Button callCameraButton;
     private Timeline callTimer;
     private volatile long activeGroupCallId = -1;
     private long activeGroupCallConversationId = -1;
@@ -110,6 +117,8 @@ public final class MessengerView {
     private final Map<Long, CallSignalSender> groupSignalSenders = new ConcurrentHashMap<>();
     private final Set<Long> groupPeersStarting = ConcurrentHashMap.newKeySet();
     private FlowPane groupVideoGrid;
+    /** Devices of the current group call, shared by all of its peers. FX-thread confined. */
+    private CompletableFuture<CallMediaSession.SharedMedia> groupDevices;
     private boolean groupVideoEnabled;
     private Button hangupButton;
     private Button groupMuteButton;
@@ -1101,6 +1110,9 @@ public final class MessengerView {
         groupCameraButton = new Button(groupVideoEnabled ? "▣ Caméra activée" : "Caméra indisponible");
         groupCameraButton.setDisable(!groupVideoEnabled);
         groupCameraButton.setOnAction(e -> toggleGroupCamera());
+        Button chooseCamera = new Button("Choisir caméra");
+        chooseCamera.setDisable(!groupVideoEnabled);
+        chooseCamera.setOnAction(e -> chooseGroupCamera());
         Button leave = new Button("Quitter l’appel");
         leave.setOnAction(e -> new Actions().leaveGroupCall());
         Button end = new Button("Terminer pour tous");
@@ -1108,9 +1120,10 @@ public final class MessengerView {
         end.setDisable(activeGroupCallCreatorId != account.userId());
         groupMuteButton.setStyle("-fx-background-color: #eee9ff; -fx-text-fill: #6042ce; -fx-font-weight: bold; -fx-background-radius: 12; -fx-padding: 11 16;");
         groupCameraButton.setStyle("-fx-background-color: #eee9ff; -fx-text-fill: #6042ce; -fx-font-weight: bold; -fx-background-radius: 12; -fx-padding: 11 16;");
+        chooseCamera.setStyle("-fx-background-color: #eee9ff; -fx-text-fill: #6042ce; -fx-font-weight: bold; -fx-background-radius: 12; -fx-padding: 11 16;");
         leave.setStyle("-fx-background-color: #fff0ef; -fx-text-fill: #b42318; -fx-font-weight: bold; -fx-background-radius: 12; -fx-padding: 11 16;");
         end.setStyle("-fx-background-color: #b42318; -fx-text-fill: white; -fx-font-weight: bold; -fx-background-radius: 12; -fx-padding: 11 16;");
-        HBox controls = new HBox(10, groupMuteButton, groupCameraButton, leave, end); controls.setAlignment(Pos.CENTER);
+        HBox controls = new HBox(10, groupMuteButton, groupCameraButton, chooseCamera, leave, end); controls.setAlignment(Pos.CENTER);
         javafx.scene.control.ScrollPane participants = new javafx.scene.control.ScrollPane(groupVideoGrid);
         participants.setFitToWidth(true);
         participants.setMinHeight(180);
@@ -1166,13 +1179,13 @@ public final class MessengerView {
                     if (activeGroupCallId == id) updateGroupCallState("Échec de connexion : " + errorMessage(error));
                 }));
         groupSignalSenders.put(remoteUserId, sender);
+        CompletableFuture<CallMediaSession.SharedMedia> devices = groupDevices(video);
         io.submit(() -> {
             CallMediaSession created;
             try {
                 // Stable tie-breaker prevents both ends of a mesh pair from being impolite.
                 boolean polite = account.userId() > remoteUserId;
-                voiceCapture.released().get(5, java.util.concurrent.TimeUnit.SECONDS);
-                created = new CallMediaSession(video, polite, payload -> sender.send(callId, payload), state -> onUi(() -> {
+                created = new CallMediaSession(devices.join(), polite, turnServer(callId, true), payload -> sender.send(callId, payload), state -> onUi(() -> {
                     if (activeGroupCallId == callId && groupSignalSenders.get(remoteUserId) == sender) {
                         groupMediaStates.put(remoteUserId, groupMediaLabel(state));
                         updateGroupCallParticipants();
@@ -1182,10 +1195,13 @@ public final class MessengerView {
                 if (groupSignalSenders.remove(remoteUserId, sender)) groupPeersStarting.remove(remoteUserId);
                 sender.close();
                 onUi(() -> {
+                    // Let the next peer retry if the devices could not be opened.
+                    if (groupDevices == devices && devices.isCompletedExceptionally()) groupDevices = null;
                     if (activeGroupCallId == callId && groupParticipants.contains(remoteUserId)) {
                         groupMediaStates.put(remoteUserId, "Échec de connexion");
                         updateGroupCallParticipants();
-                        updateGroupCallState("Microphone/caméra indisponible : " + errorMessage(error));
+                        updateGroupCallState("Microphone/caméra indisponible : " + errorMessage(
+                                error.getCause() instanceof Exception cause ? cause : error));
                     }
                 });
                 return;
@@ -1213,6 +1229,29 @@ public final class MessengerView {
                 updateGroupCallParticipants();
             });
         });
+    }
+
+    private CompletableFuture<CallMediaSession.SharedMedia> groupDevices(boolean video) {
+        if (groupDevices == null) {
+            // Queued on the same single-thread executor, ahead of the peers that need it.
+            groupDevices = CompletableFuture.supplyAsync(() -> {
+                try { voiceCapture.released().get(5, java.util.concurrent.TimeUnit.SECONDS); }
+                catch (Exception error) { throw new IllegalStateException("Le microphone est encore occupé.", error); }
+                return new CallMediaSession.SharedMedia(video);
+            }, io);
+        }
+        return groupDevices;
+    }
+
+    /** Asks the server for its TURN relay; calls still work on a LAN without one. */
+    private CallMediaSession.TurnServer turnServer(long callId, boolean groupCall) {
+        try {
+            return CallMediaSession.TurnServer.from(chat.iceConfig(account.token(), callId, groupCall));
+        } catch (Exception error) {
+            CALL_LOG.log(System.Logger.Level.WARNING, "No ICE configuration from server: {0}",
+                    error.getClass().getSimpleName());
+            return null;
+        }
     }
 
     private void receiveGroupSignal(Map<?, ?> data) {
@@ -1288,6 +1327,74 @@ public final class MessengerView {
         } catch (RuntimeException error) {
             updateGroupCallState("Impossible de modifier la caméra : " + errorMessage(error));
         }
+    }
+
+    private void chooseGroupCamera() {
+        long callId = activeGroupCallId;
+        CompletableFuture<CallMediaSession.SharedMedia> devices = groupDevices;
+        if (devices == null) {
+            updateGroupCallState("La caméra est encore en cours d’initialisation.");
+            return;
+        }
+        devices.whenComplete((media, error) -> onUi(() -> {
+            if (activeGroupCallId != callId || groupDevices != devices) return;
+            if (error != null) {
+                updateGroupCallState("Caméra indisponible : " + throwableMessage(error));
+                return;
+            }
+            if (media.cameraDevices().size() < 2) {
+                updateGroupCallState("Aucune autre caméra n’est disponible.");
+                return;
+            }
+            Optional<VideoDevice> choice = chooseCamera(media.cameraDevices(), media.cameraDevice(), groupCallStage);
+            if (choice.isEmpty() || choice.get().equals(media.cameraDevice())) return;
+            VideoDevice device = choice.get();
+            media.switchCamera(device).whenComplete((ignored, switchError) -> onUi(() -> {
+                if (activeGroupCallId != callId || groupDevices != devices) return;
+                updateGroupCallState(switchError == null
+                        ? "Caméra sélectionnée : " + device.getName()
+                        : "Impossible d’ouvrir cette caméra : " + throwableMessage(switchError));
+            }));
+        }));
+    }
+
+    private void chooseCallCamera() {
+        long callId = activeCallId;
+        CallMediaSession session = mediaSession;
+        if (session == null) {
+            if (callStateLabel != null) callStateLabel.setText("La caméra est encore en cours d’initialisation.");
+            return;
+        }
+        if (session.cameraDevices().size() < 2) {
+            if (callStateLabel != null) callStateLabel.setText("Aucune autre caméra n’est disponible.");
+            return;
+        }
+        Optional<VideoDevice> choice = chooseCamera(session.cameraDevices(), session.cameraDevice(), callStage);
+        if (choice.isEmpty() || choice.get().equals(session.cameraDevice())
+                || activeCallId != callId || mediaSession != session) return;
+        VideoDevice device = choice.get();
+        session.switchCamera(device).whenComplete((ignored, error) -> onUi(() -> {
+            if (activeCallId != callId || mediaSession != session || callStateLabel == null) return;
+            callStateLabel.setText(error == null
+                    ? "Caméra sélectionnée : " + device.getName()
+                    : "Impossible d’ouvrir cette caméra : " + throwableMessage(error));
+        }));
+    }
+
+    private Optional<VideoDevice> chooseCamera(List<VideoDevice> cameras, VideoDevice selected, Window owner) {
+        List<String> labels = new ArrayList<>();
+        for (int i = 0; i < cameras.size(); i++) labels.add((i + 1) + " · " + cameras.get(i).getName());
+        int selectedIndex = cameras.indexOf(selected);
+        ChoiceDialog<String> dialog = new ChoiceDialog<>(
+                selectedIndex >= 0 ? labels.get(selectedIndex) : labels.get(0), labels);
+        dialog.setTitle("Choisir la caméra");
+        dialog.setHeaderText("Sélectionnez la caméra à utiliser pour l’appel.");
+        dialog.setContentText("Caméra :");
+        if (owner != null) dialog.initOwner(owner);
+        return dialog.showAndWait().flatMap(label -> {
+            int index = labels.indexOf(label);
+            return index < 0 ? Optional.empty() : Optional.of(cameras.get(index));
+        });
     }
 
     private void updateGroupCallState(String message) {
@@ -1374,6 +1481,11 @@ public final class MessengerView {
             CallMediaSession session = groupMediaSessions.remove(entry.getKey());
             if (session != null) io.submit(() -> { try { session.close(); } catch (Exception ignored) { } });
         }
+        if (groupDevices != null) {
+            // Runs after the session closes queued above, releasing camera and microphone.
+            groupDevices.thenAccept(devices -> io.submit(devices::close));
+            groupDevices = null;
+        }
         groupSignalSenders.values().forEach(CallSignalSender::close);
         groupSignalSenders.clear();
         pendingGroupSignals.clear();
@@ -1427,7 +1539,7 @@ public final class MessengerView {
             CallMediaSession created;
             try {
                 voiceCapture.released().get(5, java.util.concurrent.TimeUnit.SECONDS);
-                created = new CallMediaSession(video, polite,
+                created = new CallMediaSession(video, polite, turnServer(callId, false),
                         payload -> callSignalSender.send(callId, payload),
                         state -> onUi(() -> {
                             if (activeCallId != callId || revision != callRevision) return;
@@ -1455,6 +1567,7 @@ public final class MessengerView {
                 }
                 mediaStarting = false;
                 mediaSession = created;
+                if (callCameraButton != null && video) callCameraButton.setDisable(false);
                 CALL_LOG.log(System.Logger.Level.INFO, "call={0} media={1} ready", callId, created.diagnosticId());
                 for (String pendingSignal : pendingCallSignals.drain(callId)) created.receive(pendingSignal);
                 if (callStage != null && video) {
@@ -1497,6 +1610,14 @@ public final class MessengerView {
             hangupButton.setDisable(true);
             if (!closed) new Actions().endCall();
         });
+        callCameraButton = new Button("Choisir la caméra");
+        callCameraButton.getStyleClass().add("camera-picker");
+        callCameraButton.setDisable(true);
+        callCameraButton.setVisible(video);
+        callCameraButton.setManaged(video);
+        callCameraButton.setOnAction(event -> chooseCallCamera());
+        HBox controls = new HBox(12, callCameraButton, hangupButton);
+        controls.setAlignment(Pos.CENTER);
         BorderPane pane = new BorderPane();
         pane.getStyleClass().add("call-window");
         String name = callPeerName.isBlank() ? "Votre interlocuteur" : callPeerName;
@@ -1510,7 +1631,7 @@ public final class MessengerView {
         pane.setCenter(identity);
         callDurationLabel = new Label();
         callDurationLabel.getStyleClass().add("call-duration");
-        VBox footer = new VBox(16, callStateLabel, callDurationLabel, hangupButton);
+        VBox footer = new VBox(16, callStateLabel, callDurationLabel, controls);
         footer.getStyleClass().add("call-footer");
         pane.setBottom(footer);
         callStage = new Stage();
@@ -1586,6 +1707,7 @@ public final class MessengerView {
         }
         callStateLabel = null;
         hangupButton = null;
+        callCameraButton = null;
         if (!closed) status(message);
     }
 
@@ -1826,6 +1948,11 @@ public final class MessengerView {
 
     private static String errorMessage(Exception error) {
         return SocketClient.message(error);
+    }
+
+    private static String throwableMessage(Throwable error) {
+        while (error instanceof CompletionException && error.getCause() != null) error = error.getCause();
+        return error instanceof Exception exception ? errorMessage(exception) : error.getClass().getSimpleName();
     }
 
     private static String text(Map<?, ?> row, String key) {

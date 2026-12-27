@@ -124,6 +124,18 @@ public final class CallDAO {
         }
     }
 
+    /** Ends every unfinished private call; used when the server starts. */
+    public void endAllActive() throws SQLException {
+        try (Connection c = dataSource.getConnection(); Statement s = c.createStatement()) {
+            s.executeUpdate("""
+                    UPDATE chatflow.calls
+                    SET status=CASE WHEN status='RINGING' THEN 'MISSED' ELSE 'ENDED' END,
+                        ended_at=CURRENT_TIMESTAMP
+                    WHERE status IN ('RINGING','ACCEPTED')
+                    """);
+        }
+    }
+
     public List<Call> endActiveForUser(long userId) throws SQLException {
         List<Call> ended = new ArrayList<>();
         try (Connection c = dataSource.getConnection(); PreparedStatement p = c.prepareStatement("""
@@ -152,6 +164,18 @@ public final class CallDAO {
                     throw new IllegalArgumentException("Call signaling is only allowed after acceptance.");
                 return actorId == caller ? receiver : caller;
             }
+        }
+    }
+
+    public boolean isAcceptedParticipant(long actorId, long callId) throws SQLException {
+        try (Connection c = dataSource.getConnection(); PreparedStatement p = c.prepareStatement("""
+                SELECT 1 FROM chatflow.calls
+                WHERE id=? AND status='ACCEPTED' AND (caller_id=? OR receiver_id=?)
+                """)) {
+            p.setLong(1, callId);
+            p.setLong(2, actorId);
+            p.setLong(3, actorId);
+            try (ResultSet r = p.executeQuery()) { return r.next(); }
         }
     }
 

@@ -61,6 +61,11 @@ public final class ClientConnectionRegistry {
         return written;
     }
 
+    /** Sends an event to every connected user, dropping connections that reject the write. */
+    public void publishAll(Object event) {
+        for (Long userId : subscribers.keySet()) publish(userId, event);
+    }
+
     public void unregister(Subscriber subscriber) {
         if (subscriber == null) return;
         subscribers.computeIfPresent(subscriber.userId, (ignored, connections) -> {
