@@ -151,6 +151,16 @@ public final class MessengerView {
                     if (activeCallId == id) status("Signalisation d’appel : " + errorMessage(error));
                 }));
         page = new LocalWebView("messenger.html", new Actions());
+        // WebEngine defaults to false for window.confirm without a handler.
+        page.root().getEngine().setConfirmHandler(message -> {
+            if (closed || page.root().getScene() == null) return false;
+            Alert dialog = new Alert(Alert.AlertType.CONFIRMATION, message,
+                    ButtonType.YES, ButtonType.CANCEL);
+            dialog.initOwner(page.root().getScene().getWindow());
+            dialog.setTitle("ChatFlow");
+            dialog.setHeaderText("Confirmer l’action");
+            return dialog.showAndWait().orElse(ButtonType.CANCEL) == ButtonType.YES;
+        });
     }
 
     public WebView root() {
