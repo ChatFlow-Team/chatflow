@@ -14,6 +14,8 @@ import org.junit.jupiter.api.io.TempDir;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.testcontainers.containers.PostgreSQLContainer;
 
+import com.chaflow.client.view.MessengerActions;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 /** Real server process, isolated PostgreSQL and storage, including actual TCP truncation. */
@@ -294,9 +296,11 @@ class AttachmentSocketIntegrationTest {
                 assertEquals(uri, fx(() -> view.root().getEngine().executeScript("voicePlayer.src").toString()), "History refresh must reuse the authenticated preview");
             }
             fx(() -> {
-                var call = view.getClass().getDeclaredField("activeCallId"); call.setAccessible(true); call.setLong(view, 123);
-                try { assertThrows(IllegalStateException.class, () -> view.new Actions().startVoiceRecording(Long.toString(group))); }
-                finally { call.setLong(view, -1); }
+                var callsField = view.getClass().getDeclaredField("calls"); callsField.setAccessible(true);
+                Object calls = callsField.get(view);
+                var call = calls.getClass().getDeclaredField("activeCallId"); call.setAccessible(true); call.setLong(calls, 123);
+                try { assertThrows(IllegalStateException.class, () -> new MessengerActions(view).startVoiceRecording(Long.toString(group))); }
+                finally { call.setLong(calls, -1); }
                 return null;
             });
             captureVoiceUi(view, "voice-received-group");
