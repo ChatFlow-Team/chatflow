@@ -136,10 +136,6 @@ public final class MessengerActions {
         view.calls().leaveGroupCall();
     }
 
-    public void endGroupCall() {
-        view.calls().endGroupCall();
-    }
-
     public void logout() {
         view.logout();
     }

@@ -60,4 +60,18 @@ class GroupConversationTest {
         assertEquals("INVITED",invitation.get("participantStatus"));
         assertEquals("VIDEO",invitation.get("type"));
     }
+
+    @Test void groupCallEndsAutomaticallyWhenLastJoinedParticipantLeaves() throws Exception {
+        long conversationId=((Number)chat.createGroup(1,"Equipe",List.of(2L)).get("conversationId")).longValue();
+        long callId=((Number)calls.start(1,conversationId,"AUDIO").get("callId")).longValue();
+        calls.join(2,callId);
+
+        Map<String,Object> firstLeave=calls.leave(1,callId);
+        assertEquals("ACTIVE",firstLeave.get("status"));
+        assertEquals(1,firstLeave.get("participantCount"));
+
+        Map<String,Object> lastLeave=calls.leave(2,callId);
+        assertEquals("ENDED",lastLeave.get("status"));
+        assertEquals(0,lastLeave.get("participantCount"));
+    }
 }

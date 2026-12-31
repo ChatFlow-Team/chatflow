@@ -63,7 +63,6 @@ final class MessengerCallCoordinator {
     private Timeline callTimer;
     private long activeGroupCallId = -1;
     private long activeGroupCallConversationId = -1;
-    private long activeGroupCallCreatorId = -1;
     private String activeGroupCallType = "AUDIO";
     private Stage groupCallStage;
     private Label groupCallStateLabel;
@@ -324,7 +323,6 @@ final class MessengerCallCoordinator {
                         callActionPending = false;
                         activeGroupCallId = number(result, "callId");
                         activeGroupCallConversationId = conversationId;
-                        activeGroupCallCreatorId = number(result, "createdBy");
                         activeGroupCallType = type;
                         openGroupCallWindow("Appel de groupe créé. En attente des participants…");
                         startGroupMedia(result);
@@ -354,7 +352,6 @@ final class MessengerCallCoordinator {
                     onUi(() -> {
                         callActionPending = false; activeGroupCallId = id;
                         activeGroupCallConversationId = number(result, "conversationId");
-                        activeGroupCallCreatorId = number(result, "createdBy");
                         activeGroupCallType = text(result, "type");
                         page.call("closeIncomingCall");
                         openGroupCallWindow("Vous avez rejoint la salle de groupe.");
@@ -384,19 +381,11 @@ final class MessengerCallCoordinator {
             run(() -> { try { chat.leaveGroupCall(account.token(), id); } catch (Exception error) { onUi(() -> status(errorMessage(error))); } });
             finishGroupCall("Vous avez quitté l’appel de groupe.");
         }
-
-        public void endGroupCall() {
-            long id = activeGroupCallId; if (id <= 0) return;
-            run(() -> { try { chat.endGroupCall(account.token(), id); } catch (Exception error) { onUi(() -> status(errorMessage(error))); } });
-            finishGroupCall("Appel de groupe terminé pour tous.");
-        }
-
     void incomingGroupCall(Map<?, ?> data) {
         long id = number(data, "callId");
         if (activeGroupCallId > 0 || activeCallId > 0 || callActionPending) return;
         activeGroupCallId = id;
         activeGroupCallConversationId = number(data, "conversationId");
-        activeGroupCallCreatorId = number(data, "createdBy");
         activeGroupCallType = text(data, "type");
         String groupName = view.conversations.stream()
                 .filter(row -> number(row, "id") == activeGroupCallConversationId)
@@ -432,15 +421,11 @@ final class MessengerCallCoordinator {
         chooseCamera.setOnAction(e -> chooseGroupCamera());
         Button leave = new Button("Quitter l’appel");
         leave.setOnAction(e -> this.leaveGroupCall());
-        Button end = new Button("Terminer pour tous");
-        end.setOnAction(e -> this.endGroupCall());
-        end.setDisable(activeGroupCallCreatorId != account.userId());
         groupMuteButton.setStyle("-fx-background-color: #eee9ff; -fx-text-fill: #6042ce; -fx-font-weight: bold; -fx-background-radius: 12; -fx-padding: 11 16;");
         groupCameraButton.setStyle("-fx-background-color: #eee9ff; -fx-text-fill: #6042ce; -fx-font-weight: bold; -fx-background-radius: 12; -fx-padding: 11 16;");
         chooseCamera.setStyle("-fx-background-color: #eee9ff; -fx-text-fill: #6042ce; -fx-font-weight: bold; -fx-background-radius: 12; -fx-padding: 11 16;");
         leave.setStyle("-fx-background-color: #fff0ef; -fx-text-fill: #b42318; -fx-font-weight: bold; -fx-background-radius: 12; -fx-padding: 11 16;");
-        end.setStyle("-fx-background-color: #b42318; -fx-text-fill: white; -fx-font-weight: bold; -fx-background-radius: 12; -fx-padding: 11 16;");
-        HBox controls = new HBox(10, groupMuteButton, groupCameraButton, chooseCamera, leave, end); controls.setAlignment(Pos.CENTER);
+        HBox controls = new HBox(10, groupMuteButton, groupCameraButton, chooseCamera, leave); controls.setAlignment(Pos.CENTER);
         javafx.scene.control.ScrollPane participants = new javafx.scene.control.ScrollPane(groupVideoGrid);
         participants.setFitToWidth(true);
         participants.setMinHeight(180);
@@ -809,7 +794,7 @@ final class MessengerCallCoordinator {
         groupPeersStarting.clear();
         groupVideoGrid = null;
         groupVideoEnabled = false;
-        activeGroupCallId = -1; activeGroupCallConversationId = -1; activeGroupCallCreatorId = -1;
+        activeGroupCallId = -1; activeGroupCallConversationId = -1;
         groupParticipants.clear(); groupParticipantNames.clear(); groupMediaStates.clear();
         groupCallParticipantsLabel = null;
         groupMuteButton = null; groupCameraButton = null; groupMicrophoneEnabled = true; groupCameraActive = true;

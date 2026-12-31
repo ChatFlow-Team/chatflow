@@ -13,10 +13,10 @@
 - `GROUP_CALL_START <conversationId> <AUDIO|VIDEO>` crée un appel pour un groupe dont l'appelant est membre actif.
 - `GROUP_CALL_JOIN <callId>` accepte une invitation.
 - `GROUP_CALL_DECLINE <callId>` refuse une invitation.
-- `GROUP_CALL_LEAVE <callId>` quitte l'appel ; le dernier participant termine la session.
-- `GROUP_CALL_END <callId>` permet à l'organisateur de terminer l'appel pour tous.
+- `GROUP_CALL_LEAVE <callId>` quitte l'appel ; la session se termine automatiquement lorsque le dernier participant la quitte.
+- `GROUP_CALL_END <callId>` permet encore à l'organisateur de terminer la session plus tôt.
 - `GROUP_CALL_SIGNAL <callId> <signalType> <targetUserId> <payload>` relaie OFFER, ANSWER ou ICE_CANDIDATE entre participants connectés.
-- Le client construit un maillage WebRTC pair-à-pair. La fenêtre affiche les tuiles vidéo ou les participants audio, avec commandes microphone/caméra, quitter et terminer pour tous.
+- Le client construit un maillage WebRTC pair-à-pair. La fenêtre affiche les tuiles vidéo ou les participants audio, avec commandes microphone/caméra et quitter.
 - Le serveur limite à 10 les participants connectés et invités dans un même appel.
 
 Événements : `GROUP_CALL_INVITED`, `GROUP_CALL_PARTICIPANT_JOINED`, `GROUP_CALL_PARTICIPANT_LEFT`, `GROUP_CALL_INVITATION_DECLINED`, `GROUP_CALL_ENDED` et `GROUP_CALL_SIGNAL`.
