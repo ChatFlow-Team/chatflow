@@ -2,9 +2,11 @@ package com.chaflow.client.view;
 
 import com.chaflow.client.service.PdfPreviewService;
 import java.io.ByteArrayInputStream;
+import java.util.function.Consumer;
 
 import javafx.application.Platform;
 import javafx.geometry.Pos;
+import javafx.geometry.Rectangle2D;
 import javafx.scene.Scene;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
@@ -12,11 +14,11 @@ import javafx.scene.control.ScrollPane;
 import javafx.scene.control.TextArea;
 import javafx.scene.layout.VBox;
 import javafx.stage.Modality;
-import java.util.function.Consumer;
 import javafx.scene.image.Image;
 import javafx.scene.image.ImageView;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
+import javafx.stage.Screen;
 import javafx.stage.Stage;
 import javafx.stage.Window;
 
@@ -95,7 +97,15 @@ final class PdfDocumentView {
         } else root.setBottom(navigation);
         root.setStyle("-fx-background-color: #f6f7fb; -fx-padding: 16; -fx-font-family: Arial; -fx-accent: #6042ce; -fx-focus-color: #6042ce;");
         send.setStyle("-fx-background-color: #6042ce; -fx-text-fill: white; -fx-font-weight: bold; -fx-padding: 10 28;");
-        stage.setScene(new Scene(root, 980, 820));
+        Rectangle2D screenBounds = owner == null
+                ? Screen.getPrimary().getVisualBounds()
+                : Screen.getScreensForRectangle(owner.getX(), owner.getY(), owner.getWidth(), owner.getHeight())
+                        .stream().findFirst().orElse(Screen.getPrimary()).getVisualBounds();
+        double sceneWidth = Math.min(920, screenBounds.getWidth() - 48);
+        double sceneHeight = Math.min(700, screenBounds.getHeight() - 48);
+        stage.setScene(new Scene(root, sceneWidth, sceneHeight));
+        stage.setX(screenBounds.getMinX() + (screenBounds.getWidth() - sceneWidth) / 2);
+        stage.setY(screenBounds.getMinY() + (screenBounds.getHeight() - sceneHeight) / 2);
         previous.setOnAction(event -> load(index - 1));
         next.setOnAction(event -> load(index + 1));
         retry.setVisible(false);

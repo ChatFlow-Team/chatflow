@@ -297,19 +297,27 @@
 .voice-progress { -webkit-appearance:none; height:4px; border-radius:4px; background:#d5d9e4; }
 .voice-progress::-webkit-slider-thumb { -webkit-appearance:none; width:11px; height:11px; border-radius:50%; background:#6042ce; }
 
-.group-dialog{width:min(92vw,460px);margin:auto;border:1px solid #d5d9e4;border-radius:16px;padding:22px;background:#fff;color:#191b32;box-shadow:0 24px 70px #10122640}.group-dialog::backdrop{background:#10122699;backdrop-filter:blur(3px)}.group-dialog textarea{resize:vertical}.group-dialog form{display:block}.group-dialog button{cursor:pointer}
+.group-dialog{box-sizing:border-box;width:min(92vw,460px);max-height:calc(100vh - 2rem);margin:auto;overflow-y:auto;overscroll-behavior:contain;border:1px solid #d5d9e4;border-radius:16px;padding:22px;background:#fff;color:#191b32;box-shadow:0 24px 70px #10122640}.group-dialog::backdrop{background:#10122699;backdrop-filter:blur(3px)}.group-dialog textarea{resize:vertical}.group-dialog form{display:block}.group-dialog button{cursor:pointer}
 .group-dialog textarea.auth-input{height:6rem;padding-top:.5rem;padding-bottom:.5rem}
+
+@supports (height:100dvh) {
+  .group-dialog { max-height:calc(100dvh - 2rem); }
+}
 
 /* Keep group creation responsive without changing the other group dialog. */
 #create-group-dialog {
   width:min(92vw,36rem);
   height:min(38rem,calc(100vh - 2rem));
-  min-width:min(20rem,92vw);
   min-height:min(28rem,calc(100vh - 2rem));
-  max-width:calc(100vw - 2rem);
   max-height:calc(100vh - 2rem);
   resize:both;
-  overflow:hidden;
+}
+@supports (height:100dvh) {
+  #create-group-dialog {
+    height:min(38rem,calc(100dvh - 2rem));
+    min-height:min(28rem,calc(100dvh - 2rem));
+    max-height:calc(100dvh - 2rem);
+  }
 }
 #create-group-form {
   display:flex;
