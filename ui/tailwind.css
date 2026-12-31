@@ -352,3 +352,38 @@
 #group-contact-options::-webkit-scrollbar-track { background:#f6f7fb; border-radius:999px; }
 #group-contact-options::-webkit-scrollbar-thumb { background:#b6a5e5; border-radius:999px; }
 #group-contact-options::-webkit-scrollbar-thumb:hover { background:#6042ce; }
+
+/* Responsive layout: large, medium and small windows */
+.chat-back { display:none; }
+
+@media (min-width:1200px) {
+  .auth-brand { width:38%; font-size:34px; }
+  .auth-brand img { width:96px; height:auto; }
+  .auth-panel { max-width:460px; }
+  .messenger-sidebar { width:360px; }
+  #history { padding-left:max(1.25rem, calc((100% - 880px) / 2)); padding-right:max(1.25rem, calc((100% - 880px) / 2)); }
+  #composer, #staged-file, #voice-panel { padding-left:max(.75rem, calc((100% - 896px) / 2)); padding-right:max(.75rem, calc((100% - 896px) / 2)); }
+}
+
+@media (max-width:650px) {
+  .messenger-window { border:0; border-radius:0; }
+  .messenger-window > header { padding-left:10px; padding-right:10px; gap:8px; }
+  #account-detail, .messenger-window > header > div .min-w-0 { display:none; }
+  .messenger-sidebar { width:100%; padding:12px; border-right:0; }
+  .conversation-avatar { display:inline-flex; }
+  .messenger-window section[aria-label="Discussion"] { display:none; }
+
+  .chat-open section[aria-label="Discussion"] { display:flex; }
+  .chat-open section[aria-label="Discussion"] > header { padding-left:8px; padding-right:8px; gap:8px; }
+  .chat-open .chat-back { display:flex; flex-shrink:0; width:32px; height:32px; align-items:center; justify-content:center; border-radius:8px; font-size:24px; color:#6042ce; }
+  .messenger-window.chat-open > div { flex-direction:column; }
+  .chat-open .messenger-sidebar { padding:0; gap:0; flex-shrink:0; }
+  .chat-open .messenger-sidebar > :not(#status) { display:none; }
+  .call-actions { gap:5px; }
+  #history { padding:12px 10px; }
+  #composer { gap:5px; padding-left:8px; padding-right:8px; }
+  #attach, #voice-record, #video-record { width:36px; }
+  #send { width:44px; font-size:0; }
+  #send::after { content:'\2197'; font-size:18px; }
+}
+#new-group { flex-shrink:0; white-space:nowrap; }

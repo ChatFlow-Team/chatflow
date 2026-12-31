@@ -69,7 +69,14 @@ public class ChaFlowApp extends Application {
 
     /** Keep one Scene so window geometry and the native window mode survive navigation. */
     private void replaceContent(javafx.scene.Parent root) {
-        if (stage.getScene() == null) stage.setScene(new Scene(root, 764, 604));
+        if (stage.getScene() == null) {
+            var screen = javafx.stage.Screen.getPrimary().getVisualBounds();
+            stage.setScene(new Scene(root,
+                    Math.min(1100, screen.getWidth() * 0.85),
+                    Math.min(720, screen.getHeight() * 0.85)));
+            stage.setMinWidth(420);
+            stage.setMinHeight(520);
+        }
         else stage.getScene().setRoot(root);
     }
 
