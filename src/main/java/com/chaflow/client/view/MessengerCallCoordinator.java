@@ -13,9 +13,7 @@ import javafx.application.Platform;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Scene;
-import javafx.scene.control.Alert;
 import javafx.scene.control.Button;
-import javafx.scene.control.ButtonType;
 import javafx.scene.control.ChoiceDialog;
 import javafx.scene.control.Label;
 import javafx.scene.layout.BorderPane;
@@ -340,11 +338,11 @@ final class MessengerCallCoordinator {
         public void acceptGroupCall(String callId) {
             if (view.isClosed() || callActionPending || activeCallId > 0) return;
             long id; try { id = Long.parseLong(callId); } catch (Exception e) { return; }
+            if (id != activeGroupCallId) return;
             boolean video = "VIDEO".equalsIgnoreCase(activeGroupCallType);
             if (page.root().getScene() == null || !MediaPermissionService.request(
                     page.root().getScene().getWindow(), video, account.userId())) {
                 declineGroupCall(callId);
-                activeGroupCallId = -1;
                 status(video ? "Autorisation caméra/micro refusée. Invitation refusée."
                         : "Autorisation du microphone refusée. Invitation refusée.");
                 return;
@@ -358,15 +356,26 @@ final class MessengerCallCoordinator {
                         activeGroupCallConversationId = number(result, "conversationId");
                         activeGroupCallCreatorId = number(result, "createdBy");
                         activeGroupCallType = text(result, "type");
+                        page.call("closeIncomingCall");
                         openGroupCallWindow("Vous avez rejoint la salle de groupe.");
                         startGroupMedia(result);
                     });
-                } catch (Exception error) { onUi(() -> { callActionPending = false; status("Impossible de rejoindre : " + errorMessage(error)); }); }
+                } catch (Exception error) { onUi(() -> {
+                    callActionPending = false;
+                    page.call("incomingCallFailed");
+                    status("Impossible de rejoindre : " + errorMessage(error));
+                }); }
             });
         }
 
         public void declineGroupCall(String callId) {
-            try { long id = Long.parseLong(callId); run(() -> { try { chat.declineGroupCall(account.token(), id); }
+            try { long id = Long.parseLong(callId);
+                if (id == activeGroupCallId && groupCallStage == null) {
+                    activeGroupCallId = -1;
+                    pendingGroupSignals.clear();
+                    page.call("closeIncomingCall");
+                }
+                run(() -> { try { chat.declineGroupCall(account.token(), id); }
                 catch (Exception error) { onUi(() -> status(errorMessage(error))); } }); } catch (Exception ignored) { }
         }
 
@@ -392,19 +401,7 @@ final class MessengerCallCoordinator {
         String groupName = view.conversations.stream()
                 .filter(row -> number(row, "id") == activeGroupCallConversationId)
                 .map(row -> text(row, "displayName")).findFirst().orElse("Groupe ChatFlow");
-        page.call("groupCallNotification", activeGroupCallType, groupName);
-        Alert invitation = new Alert(Alert.AlertType.CONFIRMATION);
-        invitation.setTitle("Invitation à un appel de groupe");
-        invitation.setHeaderText("Appel " + ("VIDEO".equalsIgnoreCase(activeGroupCallType) ? "vidéo" : "audio") + " de groupe");
-        invitation.setContentText("Une conversation de groupe vous invite à rejoindre un appel (maximum 10 participants).\n\nVous pouvez rejoindre avec votre microphone (et votre caméra pour un appel vidéo).");
-        ButtonType join = new ButtonType("Rejoindre");
-        ButtonType decline = new ButtonType("Refuser");
-        invitation.getButtonTypes().setAll(join, decline);
-        if (page.root().getScene() != null) invitation.initOwner(page.root().getScene().getWindow());
-        ButtonType answer = invitation.showAndWait().orElse(decline);
-        if (activeGroupCallId != id || view.isClosed()) return;
-        if (answer == join) this.acceptGroupCall(Long.toString(id));
-        else { this.declineGroupCall(Long.toString(id)); activeGroupCallId = -1; pendingGroupSignals.clear(); }
+        page.call("groupCallNotification", activeGroupCallType, groupName, Long.toString(id));
     }
 
     void openGroupCallWindow(String message) {

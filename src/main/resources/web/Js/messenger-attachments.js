@@ -19,7 +19,7 @@ const ALLOWED_EXTENSIONS = [
 function stageSelectedFile(file, input) {
   // Clear the input so that the same file can be picked again after being removed.
   input.value = '';
-  if (attachmentBusy || voiceState !== 'idle' || videoRecording) return;
+  if (attachmentBusy || voiceState !== 'idle') return;
 
   let error = '';
   if (!selectedId) error = 'Sélectionnez une conversation avant de joindre un fichier.';
@@ -45,7 +45,7 @@ function isStagedPdf(item) {
 }
 
 function previewStagedPdf(item) {
-  if (attachmentBusy || item.previewLoading || voiceState !== 'idle' || videoRecording) return;
+  if (attachmentBusy || item.previewLoading || voiceState !== 'idle') return;
   const requestId = String(++pdfDraftRevision);
   item.previewId = requestId;
   item.confirmed = false;
@@ -71,7 +71,7 @@ function previewStagedPdf(item) {
 window.confirmStagedPdf = function (requestId, caption) {
   const item = staged.get(selectedId);
   if (!item || item.previewId !== requestId || attachmentBusy || pending.has(selectedId)
-      || voiceState !== 'idle' || videoRecording) return;
+      || voiceState !== 'idle') return;
   item.confirmed = true;
   item.previewId = null; // Consume the confirmation before calling the existing send path.
   message.value = caption;
@@ -145,7 +145,6 @@ function startAttachmentUpload(item) {
   failedAttachment = item;
   attach.disabled = true;
   voiceRecord.disabled = true;
-  videoRecord.disabled = true;
   renderStagedFile();
   showStatus('Préparation de « ' + item.file.name + ' »…', 'info');
 
@@ -154,7 +153,6 @@ function startAttachmentUpload(item) {
     attachmentBusy = false;
     attach.disabled = !selectedId;
     voiceRecord.disabled = !selectedId;
-    videoRecord.disabled = !selectedId;
     renderStagedFile();
     showStatus('Impossible de lire ce fichier. Réessayez.', 'error', true);
   };
@@ -165,7 +163,6 @@ function startAttachmentUpload(item) {
       attachmentBusy = false;
       attach.disabled = !selectedId;
       voiceRecord.disabled = !selectedId;
-      videoRecord.disabled = !selectedId;
       renderStagedFile();
       showStatus('Format de fichier illisible.', 'error', true);
       return;
@@ -175,7 +172,6 @@ function startAttachmentUpload(item) {
       attachmentBusy = false;
       attach.disabled = !selectedId;
       voiceRecord.disabled = !selectedId;
-      videoRecord.disabled = !selectedId;
       renderStagedFile();
       showStatus('Fichier trop volumineux (maximum 12 Mo).', 'error', true);
       return;
@@ -192,7 +188,7 @@ function startAttachmentUpload(item) {
 }
 
 function retryAttachment() {
-  if (!failedAttachment || attachmentBusy || voiceState !== 'idle' || videoRecording) return;
+  if (!failedAttachment || attachmentBusy || voiceState !== 'idle') return;
   startAttachmentUpload(failedAttachment);
 }
 
@@ -248,17 +244,15 @@ function attachmentFinished(message, successful = false) {
 
   attach.disabled = !selectedId;
   voiceRecord.disabled = !selectedId;
-  videoRecord.disabled = !selectedId;
 
   if (successful) {
     // Envoi réussi
-    // Voice and video recordings are not staged, so only drop the file that was sent.
+    // Voice recordings are not staged, so only drop the file that was sent.
     for (const [conversationId, item] of staged) {
       if (item === failedAttachment) staged.delete(conversationId);
     }
     failedAttachment = null;
     attachment.value = '';
-    videoAttachment.value = '';
 
     showStatus(message, 'success');
 

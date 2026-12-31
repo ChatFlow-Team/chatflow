@@ -7,8 +7,6 @@ const search = byId('search');
 const message = byId('message');
 const send = byId('send');
 const attachment = byId('attachment');
-const videoAttachment = byId('video-attachment');
-const videoRecord = byId('video-record');
 const attach = byId('attach');
 const voiceRecord = byId('voice-record');
 const drafts = new Map();
@@ -49,7 +47,6 @@ function selectConversation(id, name, username, status) {
     message.disabled = false;
     attach.disabled = attachmentBusy || voiceState !== 'idle';
     voiceRecord.disabled = attachmentBusy;
-    videoRecord.disabled = attachmentBusy || voiceState !== 'idle';
     send.disabled = pending.has(id);
     renderStagedFile();
 
@@ -75,7 +72,7 @@ function messageFinished(id, body, successful) {
 }
 
 window.chatflowReady = function () {
-  [['attach', 'attachment'], ['voice-record', 'microphone'], ['video-record', 'camera'],
+  [['attach', 'attachment'], ['voice-record', 'microphone'],
     ['audio-call', 'phone'], ['video-call', 'camera'], ['group-audio-call', 'phone'],
     ['group-video-call', 'camera'], ['manage-group', 'users']]
       .forEach(([id, kind]) => setFunctionalIcon(byId(id), kind));
@@ -97,7 +94,7 @@ window.chatflowReady = function () {
     event.preventDefault();
 
     const body = message.value.trim();
-    const file = attachmentBusy || voiceState !== 'idle' || videoRecording ? undefined : staged.get(selectedId);
+    const file = attachmentBusy || voiceState !== 'idle' ? undefined : staged.get(selectedId);
 
     if (!selectedId || (!body && !file) || pending.has(selectedId)) {
       return;
@@ -127,12 +124,6 @@ window.chatflowReady = function () {
     const file = attachment.files && attachment.files[0];
     if (!file) return;
     stageSelectedFile(file, attachment);
-  });
-
-  videoAttachment.addEventListener('change', () => {
-    const file = videoAttachment.files && videoAttachment.files[0];
-    if (!file) return;
-    stageSelectedFile(file, videoAttachment);
   });
 
   byId('audio-call').addEventListener('click', () => window.chatflow.startCall('AUDIO'));
@@ -194,18 +185,22 @@ window.chatflowReady = function () {
     window.chatflow.renameGroup(String(selectedId), name);
   });
   byId('accept-call').addEventListener('click', () => {
-    const callId = byId('incoming-call').dataset.callId;
+    const panel = byId('incoming-call');
+    const callId = panel.dataset.callId;
     if (!callId || byId('accept-call').disabled) return;
     byId('accept-call').disabled = true;
     byId('reject-call').disabled = true;
-    if (callId) window.chatflow.acceptCall(callId);
+    if (panel.dataset.callType === 'group') window.chatflow.acceptGroupCall(callId);
+    else window.chatflow.acceptCall(callId);
   });
   byId('reject-call').addEventListener('click', () => {
-    const callId = byId('incoming-call').dataset.callId;
+    const panel = byId('incoming-call');
+    const callId = panel.dataset.callId;
     if (!callId || byId('accept-call').disabled) return;
     byId('accept-call').disabled = true;
     byId('reject-call').disabled = true;
-    if (callId) window.chatflow.rejectCall(callId);
+    if (panel.dataset.callType === 'group') window.chatflow.declineGroupCall(callId);
+    else window.chatflow.rejectCall(callId);
   });
   byId('logout').addEventListener('click', () => {
     byId('logout').disabled = true;

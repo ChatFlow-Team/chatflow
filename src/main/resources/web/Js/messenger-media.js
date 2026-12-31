@@ -1,12 +1,8 @@
 'use strict';
 
-// Messages vocaux et vidéo : enregistrement et lecture.
+// Messages vocaux : enregistrement et lecture.
 
 let voiceRecording = false;
-let videoRecorder = null;
-let videoChunks = [];
-let videoStream = null;
-let videoRecording = false;
 let voiceTimer;
 let voiceStarted;
 let voiceState = 'idle';
@@ -20,7 +16,7 @@ function resetVoiceControls() {
   voiceRecord.disabled = !selectedId; setFunctionalIcon(voiceRecord, 'microphone');
   voiceRecord.title = 'Enregistrer un message vocal';
   voiceRecord.setAttribute('aria-label', 'Enregistrer un message vocal');
-  attach.disabled = !selectedId; videoRecord.disabled = !selectedId;
+  attach.disabled = !selectedId;
 }
 
 function toggleVoiceRecording() {
@@ -33,7 +29,7 @@ function toggleVoiceRecording() {
   byId('voice-panel').hidden = false;
   byId('voice-duration').textContent = 'Ouverture du microphone…';
   byId('voice-send').disabled = true;
-  attach.disabled = true; videoRecord.disabled = true;
+  attach.disabled = true;
   try { window.chatflow.startVoiceRecording(String(selectedId)); }
   catch (error) { resetVoiceControls(); showStatus(String(error.message || error), 'error'); }
 }
@@ -58,33 +54,6 @@ window.voiceRecordingReady = function (seconds, uri) {
 };
 
 window.voiceRecordingCancelled = resetVoiceControls;
-
-async function toggleVideoRecording() {
-  if (videoRecording) { videoRecorder?.stop(); videoRecord.disabled = true; videoRecord.textContent = '…'; return; }
-  if (!selectedId || attachmentBusy) return;
-  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) { videoAttachment.click(); return; }
-  try {
-    videoStream = await navigator.mediaDevices.getUserMedia({video:true, audio:true});
-    const mime = ['video/webm;codecs=vp9,opus','video/webm;codecs=vp8,opus','video/webm']
-      .find(type => MediaRecorder.isTypeSupported(type));
-    videoRecorder = new MediaRecorder(videoStream, mime ? {mimeType:mime} : undefined);
-    videoChunks = [];
-    videoRecorder.ondataavailable = e => { if (e.data?.size) videoChunks.push(e.data); };
-    videoRecorder.onerror = () => { showStatus('Erreur pendant l’enregistrement vidéo.', 'error'); stopVideoTracks(); videoRecording=false; videoRecord.textContent='▣'; videoRecord.disabled=!selectedId; };
-    videoRecorder.onstop = () => {
-      const blob = new Blob(videoChunks, {type:videoRecorder.mimeType || 'video/webm'});
-      stopVideoTracks(); videoRecording=false; videoRecord.textContent='▣'; videoRecord.title='Enregistrer un message vidéo'; videoRecord.disabled=!selectedId;
-      if (!blob.size) { showStatus('Enregistrement vidéo vide.', 'error'); return; }
-      if (blob.size > MAX_ATTACHMENT_SIZE) { showStatus('Vidéo trop volumineuse (12 Mo maximum).', 'error'); return; }
-      const ext = blob.type.includes('mp4') ? 'mp4' : 'webm';
-      startAttachmentUpload({conversationId:String(selectedId), file:new File([blob], 'message-video-'+Date.now()+'.'+ext, {type:blob.type})});
-    };
-    videoRecorder.start(); videoRecording=true; videoRecord.textContent='■'; videoRecord.title='Arrêter et envoyer la vidéo';
-    showStatus('Enregistrement vidéo en cours… Appuyez de nouveau pour envoyer.', 'info');
-  } catch (error) { stopVideoTracks(); showStatus('Accès à la caméra ou au microphone refusé/indisponible.', 'error'); }
-}
-
-function stopVideoTracks() { videoStream?.getTracks().forEach(track=>track.stop()); videoStream=null; }
 
 function isVoiceFilename(name) { return /^message-vocal-[0-9]+\.(wav|webm|ogg|m4a)$/i.test(name || ''); }
 
@@ -231,7 +200,6 @@ window.nativeVoiceRecordingSending = function () {
   renderStagedFile();
   attach.disabled = true;
   voiceRecord.disabled = true;
-  videoRecord.disabled = true;
   showStatus('Envoi du message vocal…', 'info');
 };
 
